@@ -113,7 +113,7 @@ def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=N
                 warn("PH405", f"{text} (Windows)", UNIX)
 
     for node, context in reach.nodes.items():
-        if not context.systems or isinstance(node, ast.Subscript):
+        if not context.systems or isinstance(node, (ast.Subscript, ast.If)):
             continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             if context.optional or (isinstance(node, ast.ImportFrom) and node.level):
@@ -152,7 +152,7 @@ def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=N
                 path = receiver
 
         if implicit_encoding(node, function, resolver):
-            warn("PH404", f"{function}()", ALL, likely=True)
+            warn("PH404", f"{function}(): no explicit text encoding", ALL, likely=True)
         if path and incompatible_filename(path.text):
             warn("PH406", path.text, WINDOWS)
         if function in {"os.startfile", "pathlib.Path", "Path"} and node.args:

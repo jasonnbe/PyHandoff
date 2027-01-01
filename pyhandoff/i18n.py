@@ -1,6 +1,21 @@
 """Terminal translations. Rule IDs and machine-readable statuses stay stable."""
 
 ZH = {
+    "Exit with code 1 on warnings": "发现警告时返回退出码 1",
+    "has no explicit text encoding": "未明确指定文本编码",
+    "No explicit text encoding": "未明确指定文本编码",
+    '    PH404  Specify the file encoding, e.g. encoding="utf-8".': '    PH404  请按文件实际编码指定参数，例如 encoding="utf-8"。',
+    "Unverified": "无法验证",
+    "EXTERNAL_CWD": "工作目录位于项目外或属于其他系统",
+    "DYNAMIC_CWD": "无法静态确定工作目录",
+    "CONDITIONAL_CWD": "不同执行分支的工作目录可能不同",
+    "INVALID_CWD": "工作目录不存在或不可用",
+    "UNKNOWN_MODE": "无法确定文件读写模式",
+    "OUTSIDE_PROJECT": "路径超出项目范围",
+    "PATH_FORMAT": "当前系统无法验证该路径格式",
+    "EXPANSION": "路径需要运行时展开",
+    "NOT_REGULAR_FILE": "目标不是普通文件",
+    "FILESYSTEM_ERROR": "无法访问文件或目录",
     "Target OS": "目标系统",
     "Possible": "可能涉及",
     "Target operating system (default: all)": "目标操作系统（默认 all）",

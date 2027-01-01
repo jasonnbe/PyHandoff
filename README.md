@@ -2,7 +2,7 @@
 
 **Find out what could break on someone else’s machine before you share your Python project.**
 
-[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.2.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.0)
+[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.2.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.1)
 
 Your app runs on Windows. Will it run on a Linux server? From your project directory, check the target system without running your code.
 
@@ -26,7 +26,7 @@ This app imports a Windows-only module on line 1, references a missing image on 
 Install the release in a virtual environment, then scan your project.
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.2.0/pyhandoff-0.2.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.2.1/pyhandoff-0.2.1-py3-none-any.whl
 pyhandoff check . --verbose
 ```
 
@@ -49,6 +49,8 @@ JSON includes the selected target. For portability checks, platforms lists syste
 
 ## Reports
 
+Use `pyhandoff check . --strict` to fail on warnings in CI. Analysis errors still exit with code 2. Skips alone do not fail the scan. After a simple os.chdir call, relative reads use the new directory. Unknown or external directories produce UNVERIFIED resources with a reason and chdir_line in JSON. Working-directory changes inside called functions are not propagated to callers. Use -v for individual PH404 locations.
+
 ```shell
 pyhandoff check . -q
 pyhandoff check . --json
@@ -62,7 +64,7 @@ JSON schema 1 includes the version, project name, files, dependencies, resources
 | Exit | Meaning |
 | --- | --- |
 | 0 | Scan completed. Review warnings and skipped checks in the summary. |
-| 1 | No Python files found. |
+| 1 | No Python files found, or warnings with `--strict`. |
 | 2 | Invalid arguments, path, output error or source analysis error. |
 | 130 | Cancelled. |
 

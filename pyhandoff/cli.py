@@ -56,6 +56,7 @@ def parse_arguments():
         help=tr("Target operating system (default: all)"),
     )
     parser.add_argument("--output", type=Path, help=tr("Write a new JSON file"))
+    parser.add_argument("--strict", action="store_true", help=tr("Exit with code 1 on warnings"))
 
     parser.add_argument(
         "--version",
@@ -169,7 +170,7 @@ def main():
                 args.path or "."
             )
 
-        elif args.quiet or args.json or args.output:
+        elif args.quiet or args.json or args.output or args.strict:
 
             project_path = Path.cwd().resolve()
 
@@ -326,6 +327,11 @@ def main():
 
     # Calculate elapsed time
     elapsed = perf_counter() - start_time
+    exit_code = 0
+    if report["summary"]["errors"]:
+        exit_code = 2
+    elif args.strict and report["summary"]["warnings"]:
+        exit_code = 1
 
     if args.json or args.output:
         payload = json_report(report, elapsed)
@@ -338,7 +344,7 @@ def main():
                 return 2
         if args.json:
             sys.stdout.write(payload)
-            return 2 if report["summary"]["errors"] else 0
+            return exit_code
 
     # Display final report
     render_report(
@@ -348,7 +354,4 @@ def main():
         quiet=args.quiet,
     )
 
-    if report["summary"]["errors"]:
-        return 2
-
-    return 0
+    return exit_code

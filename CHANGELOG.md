@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1 · CrossBridge](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.1)
+
+- Track simple working-directory changes and explain unverified resources instead of reporting them missing.
+- Group repeated PH404 locations in normal output and provide an encoding example.
+- Add --strict to return 1 for warnings while preserving exit code 2 for errors.
+
 ## [0.2.0 · CrossBridge](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.0)
 
 - Select Windows, Linux, macOS or all targets with --target.

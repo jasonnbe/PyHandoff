@@ -427,6 +427,8 @@ def print_inspection_results(report):
 
 def issue_detail(issue):
     detail = safe_text(issue["detail"])
+    if issue["rule"] == "PH404":
+        return detail.partition(":")[0] + " " + tr("has no explicit text encoding")
     if issue["rule"] == "PH202" and "variable_count" in issue:
         return tr("Missing environment template ({count} variables)").format(
             count=issue["variable_count"]
@@ -488,6 +490,10 @@ def print_issues(report, verbose=False):
                 item["rule"]
             )
         )
+        encoding_lines = [str(i["line"]) for i in file_issues if i["rule"] == "PH404"]
+        if not verbose and len(encoding_lines) > 1:
+            first = next(i for i in file_issues if i["rule"] == "PH404")
+            file_issues = [i for i in file_issues if i["rule"] != "PH404" or i is first]
 
         for index, issue in enumerate(file_issues):
 
@@ -526,8 +532,11 @@ def print_issues(report, verbose=False):
                 )
             )
 
+            detail = issue_detail(issue)
+            if issue["rule"] == "PH404" and not verbose and len(encoding_lines) > 1:
+                detail = tr("No explicit text encoding") + " (L" + ", L".join(encoding_lines) + ")"
             line.append(
-                issue_detail(issue),
+                detail,
                 style=(
                     "error"
                     if issue["severity"] == "error"
@@ -581,6 +590,11 @@ def print_issues(report, verbose=False):
                         style="muted"
                     )
 
+        console.print()
+
+
+    if any(issue["rule"] == "PH404" for issue in issues):
+        console.print(Text(tr('    PH404  Specify the file encoding, e.g. encoding="utf-8".'), style="info"))
         console.print()
 
 
@@ -738,6 +752,30 @@ def print_verbose_details(report):
 def print_diagnostics(report):
 
     messages = []
+
+    reasons = {
+        "EXTERNAL_CWD": "working directory outside the project or on another system",
+        "DYNAMIC_CWD": "unknown working directory",
+        "CONDITIONAL_CWD": "working directory depends on control flow",
+        "INVALID_CWD": "working directory missing or inaccessible",
+        "UNKNOWN_MODE": "unknown file mode",
+        "OUTSIDE_PROJECT": "path outside the project",
+        "PATH_FORMAT": "unsupported local path format",
+        "EXPANSION": "path requires expansion",
+        "NOT_REGULAR_FILE": "not a regular file",
+        "FILESYSTEM_ERROR": "filesystem access failed",
+    }
+    groups = defaultdict(list)
+    for item in report["resources"]:
+        if item["status"] == "UNVERIFIED":
+            key = (item["file"], item["reason"], item["chdir_line"])
+            groups[key].append(f'L{item["line"]} {item["resource"]}')
+    for (file, reason, changed_at), entries in groups.items():
+        location = f"{file}:L{changed_at}" if changed_at else str(file)
+        explanation = tr(reason)
+        if explanation == reason:
+            explanation = reasons.get(reason, reason)
+        messages.append(f'{location}  {tr("Unverified")}: {explanation} — {", ".join(entries)}')
 
     git_error = report["git"]["error"]
 

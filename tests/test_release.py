@@ -109,3 +109,28 @@ env["OUTPUT"] = "value"
         for command in [["init", "-q"], ["add", "tracked.dat"]]:
             subprocess.run(["git", *command], cwd=self.root, check=True)
         self.assertEqual(self.report()["counts"], {"PH301": 1, "PH302": 1})
+
+    def test_pathtest_strict_and_grouping(self):
+        self.write("app.py", """import os
+os.chdir("D:/Projects")
+open("config.json")
+open("./data/test.json")
+open("../config.json")
+""")
+        normal = self.cli()
+        self.assertIn("working directory outside", normal)
+        self.assertIn("L3, L4, L5", normal)
+        self.assertIn('encoding="utf-8"', normal)
+        report = json.loads(self.cli("--strict", "--json", code=1))
+        self.assertEqual(report["counts"], {"PH001": 1, "PH404": 3})
+        for item in report["resources"]:
+            self.assertEqual(item["reason"], "EXTERNAL_CWD")
+            self.assertEqual(item["chdir_line"], 2)
+            self.assertEqual(item["status"], "UNVERIFIED")
+        self.cli("--strict", "-q", code=1)
+        self.assertEqual(self.cli("-v", "--strict", code=1).count("open() has no explicit"), 3)
+        self.write("app.py", "pass")
+        self.cli("--strict", "--json")
+        self.write("broken.py", "if :")
+        self.write("app.py", 'open("config.json")')
+        self.cli("--strict", "--json", code=2)

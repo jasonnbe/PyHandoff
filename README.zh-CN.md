@@ -2,7 +2,7 @@
 
 **交付 Python 项目前，先查出换台电脑后可能出错的地方。**
 
-[English](README.md) · Python 3.10 及以上 · [下载 v0.2.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.0)
+[English](README.md) · Python 3.10 及以上 · [下载 v0.2.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.1)
 
 项目在 Windows 上运行正常，部署到 Linux 服务器还缺什么？在项目目录里运行下面的命令，无需执行项目代码。
 
@@ -26,7 +26,7 @@ app.py
 在虚拟环境中安装发行版，然后检查当前项目。
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.2.0/pyhandoff-0.2.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.2.1/pyhandoff-0.2.1-py3-none-any.whl
 pyhandoff check . -v --lang zh
 ```
 
@@ -49,6 +49,8 @@ JSON 的 target 表示所选系统。平台规则的 platforms 表示可能受�
 
 ## 生成报告
 
+在 CI 中使用 `pyhandoff check . --strict` 可让警告触发非零退出码。分析错误仍返回 2，仅跳过检查不会触发失败。简单的 os.chdir 调用会改变后续相对路径的基准。目录未知或位于项目外时，JSON 资源记录包含 UNVERIFIED、原因 reason 和目录变化行 chdir_line。暂不跨函数传播工作目录变化。使用 -v 查看每处 PH404。
+
 ```shell
 pyhandoff check . -q --lang zh
 pyhandoff check . --json
@@ -62,7 +64,7 @@ JSON 格式第 1 版包含工具版本、项目名、文件、依赖、资源、
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 扫描完成，仍需查看摘要中的警告和跳过项 |
-| 1 | 未发现 Python 文件 |
+| 1 | 未发现 Python 文件，或启用 `--strict` 后发现警告 |
 | 2 | 参数、路径、输出或源码分析错误 |
 | 130 | 用户取消 |
 

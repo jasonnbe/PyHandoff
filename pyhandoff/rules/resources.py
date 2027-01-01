@@ -5,6 +5,7 @@ import stat
 from pathlib import Path, PureWindowsPath
 
 from ..core.resolver import Resolver
+from ..core.targets import SYSTEMS, evaluate
 from .paths import get_path_type
 
 
@@ -140,109 +141,39 @@ def is_resource_candidate(value):
 # Check whether a project-local file exists
 # ============================================================
 
-def check_local_file(project_path, base_path, resource):
-
+def local_status(project_path, base_path, resource):
+    """Return status and a stable reason code without reading file contents."""
     try:
-
-        windows_path = PureWindowsPath(resource)
-
-        # Skip drive-relative and rooted Windows paths
-        if windows_path.drive or windows_path.root:
-            return "UNVERIFIED"
-
-        # Skip paths requiring expansion
+        windows = PureWindowsPath(resource)
+        if windows.drive or windows.root or (os.name != "nt" and "\\" in resource):
+            return "UNVERIFIED", "PATH_FORMAT"
         if resource.startswith(("~", "$", "%")):
-            return "UNVERIFIED"
-
-        # Avoid interpreting Windows separators as POSIX names
-        if os.name != "nt" and "\\" in resource:
-            return "UNVERIFIED"
-
-        # Skip special Windows file names
-        if os.name == "nt":
-
-            if ":" in resource:
-                return "UNVERIFIED"
-
-            if windows_path.is_reserved():
-                return "UNVERIFIED"
+            return "UNVERIFIED", "EXPANSION"
+        if os.name == "nt" and (":" in resource or windows.is_reserved()):
+            return "UNVERIFIED", "PATH_FORMAT"
 
         root = project_path.resolve()
-
-        candidate = base_path / Path(resource)
-
-        # Do not inspect resources outside the project
-        resolved = candidate.resolve(strict=False)
-
+        resolved = (base_path / resource).resolve(strict=False)
         if not resolved.is_relative_to(root):
-            return "UNVERIFIED"
-
-        # Check file metadata without reading contents
-        file_stat = resolved.stat()
-
-        if stat.S_ISREG(file_stat.st_mode):
-            return "FOUND"
-
-        # Existing directory or special file
-        return "UNVERIFIED"
-
+            return "UNVERIFIED", "OUTSIDE_PROJECT"
+        if stat.S_ISREG(resolved.stat().st_mode):
+            return "FOUND", None
+        return "UNVERIFIED", "NOT_REGULAR_FILE"
     except (FileNotFoundError, NotADirectoryError):
-
-        return "MISSING"
-
+        return "MISSING", None
     except (OSError, ValueError, RuntimeError):
-
-        return "UNVERIFIED"
-
-
-# ============================================================
-# Resolve resource status
-# ============================================================
-
-def get_resource_status(
-    project_path,
-    file_path,
-    resource
-):
-
-    # First assume the project root is the working directory
-    root_status = check_local_file(
-        project_path,
-        project_path,
-        resource
-    )
-
-    if root_status == "FOUND":
-        return "FOUND"
-
-    if root_status == "UNVERIFIED":
-        return "UNVERIFIED"
-
-    # Check relative to the source file directory
-    source_directory = project_path / file_path.parent
-
-    if source_directory != project_path:
-
-        source_status = check_local_file(
-            project_path,
-            source_directory,
-            resource
-        )
-
-        if source_status == "FOUND":
-            return "CWD_RISK"
-
-        if source_status == "UNVERIFIED":
-            return "UNVERIFIED"
-
-    return "MISSING"
+        return "UNVERIFIED", "FILESYSTEM_ERROR"
 
 
-# ============================================================
-# Inspect a single resource function call
-# ============================================================
+def resource_status(project_path, file_path, resource, fixed_base):
+    status, reason = local_status(project_path, project_path, resource)
+    if fixed_base or status != "MISSING" or file_path.parent == Path("."):
+        return status, reason
+    status, reason = local_status(project_path, project_path / file_path.parent, resource)
+    return ("CWD_RISK" if status == "FOUND" else status), reason
 
-def inspect_resource_call(node, project_path, file_path, resolver):
+
+def inspect_resource_call(node, project_path, file_path, resolver, cwd):
     function_name = resolver.function_name(node)
     mode_position = None
     if function_name in RESOURCE_FUNCTIONS:
@@ -273,14 +204,17 @@ def inspect_resource_call(node, project_path, file_path, resolver):
             return None
 
     resource = value.text
+    directory, reason, changed_at = cwd if not value.anchored else (None, None, None)
+    if directory is not None and not PureWindowsPath(resource).anchor:
+        resource = (directory / resource).as_posix()
     if reading is None:
+        reason = "UNKNOWN_MODE"
+    if reason:
         status = "UNVERIFIED"
-    elif value.anchored:
-        # __file__ was substituted with the project-relative source path.
-        # Do not try a second, unrelated working directory.
-        status = check_local_file(project_path, project_path, resource)
     else:
-        status = get_resource_status(project_path, file_path, resource)
+        status, reason = resource_status(
+            project_path, file_path, resource, value.anchored or changed_at is not None
+        )
 
     rule = {"MISSING": RULE_ID, "CWD_RISK": "PH003"}.get(status)
     return {
@@ -292,37 +226,121 @@ def inspect_resource_call(node, project_path, file_path, resolver):
         "anchored": value.anchored,
         "function": function_name,
         "status": status,
+        "reason": reason,
+        "chdir_line": changed_at,
         "severity": "warning" if rule else "info",
     }
 
 
-def inspect_resources(
-    tree,
-    project_path,
-    file_path,
-    resolver=None,
-    reach=None,
-):
+class ResourceVisitor(ast.NodeVisitor):
+    """Track a project-relative working directory within each execution scope."""
 
-    resolver = resolver or Resolver(tree, file_path)
-    resources = []
+    def __init__(self, project_path, file_path, resolver, reach):
+        self.root = project_path
+        self.file = file_path
+        self.resolver = resolver
+        self.reach = reach
+        self.resources = []
+        # None for the initial base preserves the source-directory fallback.
+        self.cwd = (None, None, None)
 
-    for node in ast.walk(tree):
+    def change_directory(self, node):
+        arg = get_resource_argument(node)
+        value = self.resolver.resolve(arg)
+        if not value or value.kind == "number" or not value.text:
+            return None, "DYNAMIC_CWD", node.lineno
+        text = value.text
+        base, reason, _ = self.cwd
+        if value.anchored:
+            base = Path(".")
+        elif get_path_type(text):
+            if not Path(text).is_absolute() or text.startswith(("//", "\\\\")):
+                return None, "EXTERNAL_CWD", node.lineno
+            try:
+                text = str(Path(text).relative_to(self.root))
+            except ValueError:
+                return None, "EXTERNAL_CWD", node.lineno
+            base = Path(".")
+        elif reason:
+            return None, reason, node.lineno
+        elif PureWindowsPath(text).anchor or (os.name != "nt" and "\\" in text):
+            return None, "PATH_FORMAT", node.lineno
+        try:
+            root = self.root.resolve()
+            directory = (root / (base or ".") / text).resolve(strict=False)
+            if not directory.is_relative_to(root):
+                return None, "EXTERNAL_CWD", node.lineno
+            if not directory.is_dir():
+                return None, "INVALID_CWD", node.lineno
+            return directory.relative_to(root), None, node.lineno
+        except (OSError, RuntimeError, ValueError):
+            return None, "FILESYSTEM_ERROR", node.lineno
 
-        if not isinstance(node, ast.Call) or (reach and not reach.reachable(node)):
-            continue
-
-        result = inspect_resource_call(
-            node,
-            project_path,
-            file_path,
-            resolver,
-        )
-
+    def visit_Call(self, node):
+        if self.reach and not self.reach.reachable(node):
+            return
+        self.generic_visit(node)
+        if self.resolver.function_name(node) == "os.chdir":
+            self.cwd = self.change_directory(node)
+            return
+        result = inspect_resource_call(node, self.root, self.file, self.resolver, self.cwd)
         if result:
-            resources.append(result)
+            self.resources.append(result)
 
-    return sorted(
-        resources,
-        key=lambda item: item["line"]
-    )
+    def visit_FunctionDef(self, node):
+        outer = self.cwd
+        self.generic_visit(node)
+        self.cwd = outer
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+    visit_Lambda = visit_FunctionDef
+
+    def block(self, body, initial):
+        self.cwd = initial
+        for statement in body:
+            self.visit(statement)
+        return self.cwd
+
+    def merge(self, states, line):
+        if all(state[:2] == states[0][:2] for state in states):
+            self.cwd = states[0]
+        else:
+            self.cwd = (None, "CONDITIONAL_CWD", line)
+
+    def visit_If(self, node):
+        self.visit(node.test)
+        initial = self.cwd
+        targets = self.reach.nodes.get(node, self.reach.root).systems if self.reach else SYSTEMS
+        results = {evaluate(node.test, SYSTEMS[t], self.resolver) for t in targets}
+        branches = []
+        for condition, body in ((True, node.body), (False, node.orelse)):
+            if condition in results or None in results:
+                branches.append(self.block(body, initial))
+        if branches:
+            self.merge(branches, node.lineno)
+
+    def visit_Try(self, node):
+        initial = self.cwd
+        normal = self.block(node.body + node.orelse, initial)
+        self.merge([initial, normal], node.lineno)
+        partial = self.cwd
+        alternatives = [self.block(h.body, partial) for h in node.handlers]
+        self.merge([normal, *alternatives], node.lineno)
+        self.block(node.finalbody, self.cwd)
+
+    visit_TryStar = visit_Try
+
+    def visit_For(self, node):
+        initial = self.cwd
+        self.generic_visit(node)
+        self.merge([initial, self.cwd], node.lineno)
+
+    visit_AsyncFor = visit_For
+    visit_While = visit_For
+
+
+def inspect_resources(tree, project_path, file_path, resolver=None, reach=None):
+    resolver = resolver or Resolver(tree, file_path)
+    visitor = ResourceVisitor(project_path, file_path, resolver, reach)
+    visitor.visit(tree)
+    return sorted(visitor.resources, key=lambda item: item["line"])

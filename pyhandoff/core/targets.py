@@ -90,7 +90,7 @@ class Reachability(ast.NodeVisitor):
 
     def visit(self, node):
         if isinstance(node, (ast.Call, ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign,
-                             ast.Subscript)):
+                             ast.Subscript, ast.If)):
             self.nodes[node] = self.context
         super().visit(node)
 
