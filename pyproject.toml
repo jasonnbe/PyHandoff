@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyhandoff"
+dynamic = ["version"]
+description = "Static portability checks for Python project handoffs"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{name = "Jasonnbe"}]
+dependencies = [
+    "rich>=13",
+    "packaging>=23",
+    "tomli>=2; python_version < '3.11'",
+]
+
+[project.scripts]
+pyhandoff = "pyhandoff.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "pyhandoff.config.VERSION"}
+
+[tool.setuptools.packages.find]
+include = ["pyhandoff", "pyhandoff.*"]

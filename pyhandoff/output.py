@@ -1,0 +1,1006 @@
+from .i18n import tr
+from rich.panel import Panel
+from rich.table import Table
+from rich.padding import Padding
+from rich import box
+from collections import defaultdict
+from pathlib import Path
+
+from rich.text import Text
+from rich.tree import Tree
+
+from .theme import console
+
+from .config import (
+    VERSION,
+    AUTHOR,
+    DESCRIPTION,
+)
+
+from .display import (
+    build_tree,
+    safe_text,
+)
+
+
+# ============================================================
+# Logo
+# ============================================================
+
+LOGO = r"""
+      ____        _   _                 _       __  __
+     |  _ \ _   _| | | | __ _ _ __   __| | ___ / _|/ _|
+     | |_) | | | | |_| |/ _` | '_ \ / _` |/ _ \ |_| |_
+     |  __/| |_| |  _  | (_| | | | | (_| |  __/  _|  _|
+     |_|    \__, |_| |_|\__,_|_| |_|\__,_|\___|_| |_|
+            |___/
+"""
+
+
+# ============================================================
+# Status styles
+# ============================================================
+
+STATUS_STYLES = {
+    "PASS": "success",
+    "WARN": "warning",
+    "ERROR": "error",
+    "SKIP": "skip",
+    "FOUND": "success",
+    "TRACKED": "success",
+    "DECLARED": "success",
+    "MISSING": "warning",
+    "UNTRACKED": "warning",
+    "IGNORED": "warning",
+    "CWD_RISK": "warning",
+    "UNDECLARED": "warning",
+    "UNVERIFIED": "skip",
+}
+
+
+# ============================================================
+# Separator
+# ============================================================
+
+def separator():
+
+    width = max(
+        10,
+        min(console.width - 8, 62)
+    )
+
+    console.print()
+
+    console.print(
+        "    " + "─" * width,
+        style="separator"
+    )
+
+    console.print()
+
+
+# ============================================================
+# Section heading
+# ============================================================
+
+def heading(title, style="inspection"):
+
+    console.print(
+        f"    [*] {title}",
+        style=style
+    )
+
+    console.print()
+
+
+# ============================================================
+# Display logo and information
+# ============================================================
+
+def print_header():
+
+    console.print(
+        LOGO,
+        style="logo"
+    )
+
+    console.print(
+        f"    PyHandoff v{VERSION}",
+        style="project"
+    )
+
+    console.print(
+        f"    {tr(DESCRIPTION)}",
+        style="normal"
+    )
+
+    console.print(
+        f"    {tr('Author')}: {AUTHOR}",
+        style="muted"
+    )
+
+    console.print()
+
+    print_legend()
+
+    separator()
+
+
+# ============================================================
+# Color legend
+# ============================================================
+
+def print_legend():
+
+    rows = [
+        [
+            (tr("Structure"), "structure"),
+            (tr("Warning"), "warning"),
+            (tr("Error"), "error"),
+            (tr("Details"), "normal"),
+        ],
+        [
+            (tr("Inspection"), "inspection"),
+            (tr("Rule ID"), "rule"),
+            (tr("Summary"), "summary"),
+        ],
+    ]
+
+    for row in rows:
+
+        text = Text("    ")
+
+        for name, style in row:
+
+            text.append("● ", style=style)
+
+            text.append(
+                f"{name:<13}",
+                style=style
+            )
+
+        console.print(text)
+
+
+# ============================================================
+# Project input
+# ============================================================
+
+def prompt_project_path():
+
+    prompt = Text(
+        tr("    [>] Enter project path: "),
+        style="input"
+    )
+
+    return console.input(prompt)
+
+
+# ============================================================
+# Display labeled values
+# ============================================================
+
+def print_value(label, value, style="number"):
+
+    line = Text("    ")
+
+    line.append(
+        f"{label:<24}",
+        style="normal"
+    )
+
+    line.append(
+        safe_text(value),
+        style=style
+    )
+
+    console.print(line)
+
+
+# ============================================================
+# Create Rich directory tree
+# ============================================================
+
+def add_tree_items(parent, directory):
+
+    items = sorted(
+        directory.items(),
+        key=lambda item: (
+            item[1] is None,
+            item[0].lower()
+        )
+    )
+
+    for name, content in items:
+
+        name = safe_text(name)
+
+        if isinstance(content, dict):
+
+            branch = parent.add(
+                Text(
+                    f"{name}/",
+                    style="directory"
+                ),
+                guide_style="structure",
+            )
+
+            add_tree_items(
+                branch,
+                content
+            )
+
+        else:
+
+            parent.add(
+                Text(
+                    name,
+                    style="filename"
+                )
+            )
+
+
+# ============================================================
+# Display project directory tree
+# ============================================================
+
+def print_project_tree(report):
+
+    project_path = report["project_path"]
+
+    python_files = report["python_files"]
+
+    directory_tree = build_tree(
+        project_path,
+        python_files
+    )
+
+    root = Tree(
+        Text(
+            safe_text(report["project_name"]) + "/",
+            style="directory"
+        ),
+        guide_style="structure",
+    )
+
+    add_tree_items(
+        root,
+        directory_tree
+    )
+
+    from rich.padding import Padding
+
+    console.print(
+        Padding(root, (0, 0, 0, 4))
+    )
+
+
+# ============================================================
+# Project overview
+# ============================================================
+
+def print_overview(report, verbose=False):
+
+    heading(tr("Project Overview"))
+
+    file_count = len(report["python_files"])
+
+    # Avoid printing huge trees in normal mode
+    if verbose or file_count <= 30:
+
+        print_project_tree(report)
+
+    else:
+
+        console.print(
+            f"    {safe_text(report['project_name'])}/",
+            style="directory"
+        )
+
+        console.print(
+            tr("    └── Use --verbose to display all files."),
+            style="muted"
+        )
+
+    console.print()
+
+    print_value(
+        tr("Python files"),
+        file_count
+    )
+
+    print_value(
+        tr("Dependencies"),
+        len(report["dependencies"]["third_party"])
+    )
+
+    print_value(
+        tr("Resource refs"),
+        len(report["resources"])
+    )
+
+    git = report["git"]
+
+    if git["is_repository"]:
+
+        print_value(
+            tr("Git repository"),
+            tr("Yes"),
+            "success"
+        )
+
+    else:
+
+        print_value(
+            tr("Git repository"),
+            tr("Unavailable"),
+            "skip"
+        )
+
+
+# ============================================================
+# Inspection results
+# ============================================================
+
+# ============================================================
+# Inspection results
+# ============================================================
+
+def print_inspection_results(report):
+
+    heading(tr("Inspection Results"))
+
+    table = Table.grid(
+        padding=(0, 1)
+    )
+
+    table.add_column(
+        width=7,
+        no_wrap=True
+    )
+
+    table.add_column(
+        width=10,
+        no_wrap=True
+    )
+
+    table.add_column(
+        min_width=12,
+        max_width=30
+    )
+
+    table.add_column(
+        justify="right"
+    )
+
+    for check in report["checks"]:
+
+        status = check["status"]
+
+        style = STATUS_STYLES.get(
+            status,
+            "normal"
+        )
+
+        rule = check.get("rule", "")
+
+        title = Text(
+            tr(check["title"]),
+            style="normal"
+        )
+
+        if check["incomplete"]:
+
+            title.append(
+                tr(" (incomplete)"),
+                style="muted"
+            )
+
+        count = check["count"]
+
+        count_text = Text(
+            str(count) if count else "—",
+            style="number" if count else "muted"
+        )
+
+        table.add_row(
+            Text(
+                f"[{status}]",
+                style=style
+            ),
+            Text(
+                rule,
+                style="rule"
+            ),
+            title,
+            count_text,
+        )
+
+    console.print(
+        Padding(table, (0, 0, 0, 4))
+    )
+
+# ============================================================
+# Display issues grouped by source file
+# ============================================================
+
+def issue_detail(issue):
+    detail = safe_text(issue["detail"])
+    if issue["rule"] == "PH202" and "variable_count" in issue:
+        return tr("Missing environment template ({count} variables)").format(
+            count=issue["variable_count"]
+        )
+    return detail
+
+
+def print_issues(report, verbose=False):
+
+    issues = report["issues"]
+
+    if not issues:
+
+        console.print(
+            tr("    [+] No issues detected by completed checks."),
+            style="success"
+        )
+
+        return
+
+    console.print(
+        tr("    [!] Issues"),
+        style="warning"
+    )
+
+    console.print()
+
+    grouped = defaultdict(list)
+
+    for issue in issues:
+
+        file_path = issue["file"]
+
+        if file_path is None:
+            file_name = tr("Project")
+        else:
+            file_name = Path(file_path).as_posix()
+
+        grouped[file_name].append(issue)
+
+    for file_name in sorted(
+        grouped,
+        key=str.lower
+    ):
+
+        console.print(
+            f"    {safe_text(file_name)}",
+            style="filename"
+        )
+
+        file_issues = sorted(
+            grouped[file_name],
+            key=lambda item: (
+                item["line"] or 0,
+                item["rule"]
+            )
+        )
+
+        for index, issue in enumerate(file_issues):
+
+            is_last = index == len(file_issues) - 1
+
+            connector = (
+                "└── " if is_last else "├── "
+            )
+
+            line_number = issue["line"]
+
+            location = (
+                f"L{line_number}"
+                if line_number is not None
+                else "-"
+            )
+
+            line = Text("    ")
+
+            line.append(
+                connector,
+                style="structure"
+            )
+
+            line.append(
+                f"{location:<7}",
+                style="info"
+            )
+
+            line.append(
+                f"{issue['rule']:<8}",
+                style=(
+                    "error"
+                    if issue["severity"] == "error"
+                    else "rule"
+                )
+            )
+
+            line.append(
+                issue_detail(issue),
+                style=(
+                    "error"
+                    if issue["severity"] == "error"
+                    else "detail"
+                )
+            )
+
+            references = issue.get(
+                "references",
+                []
+            )
+
+            if len(references) > 1:
+                extra_count = len(references) - 1
+
+                ref_label = "ref" if extra_count == 1 else "refs"
+
+                line.append(
+                    f"  (+{extra_count} {tr(ref_label)})",
+                    style="warning"
+                )
+
+            console.print(line)
+
+            if verbose and issue.get("origins"):
+                chain = " -> ".join(
+                    f"{name} (L{number})" if number else name
+                    for name, number in issue["origins"]
+                )
+                console.print(Text(f"            {tr('Source')}: {chain}", style="muted"))
+
+            # Show all references in verbose mode
+            if verbose and len(references) > 1:
+
+                for ref in references:
+
+                    ref_file = Path(
+                        ref["file"]
+                    ).as_posix()
+
+                    ref_line = ref.get("line")
+
+                    location = (
+                        f"{ref_file}:{ref_line}"
+                        if ref_line
+                        else ref_file
+                    )
+
+                    console.print(
+                        f"            └── {safe_text(location)}",
+                        style="muted"
+                    )
+
+        console.print()
+
+
+# ============================================================
+# Show additional inspection information
+# ============================================================
+
+def print_verbose_details(report):
+
+    heading(tr("Dependency Details"))
+
+    dependencies = report["dependencies"]
+
+    groups = [
+        (tr("Standard Library"), dependencies["standard"]),
+        (tr("Third-party Candidates"), dependencies["third_party"]),
+        (tr("Local Modules"), dependencies["local"]),
+    ]
+
+    for title, modules in groups:
+
+        console.print(
+            f"    {title} ({len(modules)})",
+            style="inspection"
+        )
+
+        sorted_modules = sorted(
+            modules,
+            key=str.lower
+        )
+
+        for index, module in enumerate(sorted_modules):
+
+            connector = (
+                "└── "
+                if index == len(sorted_modules) - 1
+                else "├── "
+            )
+
+            console.print(
+                f"    {connector}{safe_text(module)}",
+                style="structure"
+            )
+
+        console.print()
+
+    heading(tr("Dependency Declaration Details"))
+
+    dependency_report = report["dependency_report"]
+
+    for name in ("requirements.txt", "pyproject.toml"):
+
+        found = name in dependency_report["files"]
+
+        print_value(
+            name,
+            "FOUND" if found else "NOT FOUND",
+            "success" if found else "muted",
+        )
+
+    for module, status in dependency_report["results"].items():
+
+        print_value(
+            module,
+            status,
+            STATUS_STYLES.get(status, "normal")
+        )
+
+    console.print()
+
+    heading(tr("Resource Details"))
+
+    for item in report["resources"]:
+
+        status = item["status"]
+
+        line = Text("    ")
+
+        line.append(
+            f"[{status}] ",
+            style=STATUS_STYLES.get(
+                status,
+                "normal"
+            )
+        )
+
+        line.append(
+            safe_text(item["resource"]),
+            style="normal"
+        )
+
+        line.append(
+            f"  {safe_text(item['file'])}:{item['line']}",
+            style="info"
+        )
+
+        console.print(line)
+
+    console.print()
+
+    heading(tr("Git Details"))
+
+    git = report["git"]
+
+    if git["error"]:
+
+        console.print(
+            f"    [SKIP] {git['error']}",
+            style="skip"
+        )
+
+    else:
+
+        print_value(
+            tr("Tracked files"),
+            git["tracked_count"]
+        )
+
+        console.print()
+
+        for item in git["resources"]:
+
+            status = item["status"]
+
+            line = Text("    ")
+
+            line.append(
+                f"[{status}] ",
+                style=STATUS_STYLES.get(
+                    status,
+                    "normal"
+                )
+            )
+
+            line.append(
+                safe_text(item["resource"]),
+                style="detail"
+            )
+
+            console.print(line)
+
+            for ref in item["references"]:
+
+                console.print(
+                    f"        └── "
+                    f"{safe_text(ref['file'])}:{ref['line']}",
+                    style="muted"
+                )
+
+
+# ============================================================
+# Display incomplete or skipped checks
+# ============================================================
+
+def print_diagnostics(report):
+
+    messages = []
+
+    git_error = report["git"]["error"]
+
+    git_messages = {
+        "GIT_NOT_INSTALLED": tr("Git is unavailable."),
+        "REPOSITORY_UNAVAILABLE": tr("No accessible Git working tree."),
+        "GIT_COMMAND_FAILED": tr("Git command failed."),
+    }
+
+    if git_error:
+
+        messages.append(
+            git_messages.get(
+                git_error,
+                git_error
+            )
+        )
+
+    messages.extend(
+        report["dependency_report"]["diagnostics"]
+    )
+
+    if report["summary"]["incomplete"]:
+
+        messages.append(
+            tr("Some checks could not be fully verified.")
+        )
+
+    if not messages:
+        return
+
+    console.print()
+
+    for message in messages:
+
+        console.print(
+            f"    [*] {safe_text(message)}",
+            style="muted"
+        )
+
+
+# ============================================================
+# Final inspection summary
+# ============================================================
+
+def print_summary(report, elapsed):
+
+
+    summary = report["summary"]
+
+    status = summary["status"]
+
+    # Select panel color
+    status_styles = {
+        "CHECKS PASSED": "success",
+        "REVIEW REQUIRED": "warning",
+        "ERRORS DETECTED": "error",
+        "INCOMPLETE": "skip",
+    }
+
+    status_style = status_styles.get(
+        status,
+        "summary"
+    )
+
+    # Create summary table
+    table = Table.grid(
+        padding=(0, 1),
+        expand=True
+    )
+
+    table.add_column(
+        width=8,
+        no_wrap=True
+    )
+
+    table.add_column(
+        ratio=1
+    )
+
+    table.add_column(
+        justify="right"
+    )
+
+    # Summary statistics
+    rows = [
+        ("PASS", tr("Passed checks"), summary["passed"]),
+        ("WARN", tr("Warnings"), summary["warnings"]),
+        ("ERROR", tr("Errors"), summary["errors"]),
+        ("SKIP", tr("Skipped checks"), summary["skipped"]),
+    ]
+
+    for label, title, count in rows:
+
+        style = STATUS_STYLES[label]
+
+        # Dim inactive warnings and errors
+        if count == 0 and label != "PASS":
+            style = "muted"
+
+        table.add_row(
+            Text(
+                f"[{label}]",
+                style=style
+            ),
+            Text(
+                title,
+                style="normal"
+            ),
+            Text(
+                str(count),
+                style="number"
+            )
+        )
+
+    # Empty row
+    table.add_row("", "", "")
+
+    # Final status
+    table.add_row(
+        Text(tr("Status"), style="normal"),
+        Text(tr(status), style=status_style),
+        ""
+    )
+
+    # Scan duration
+    table.add_row(
+        Text(tr("Duration"), style="normal"),
+        Text(
+            f"{elapsed:.3f}s",
+            style="info"
+        ),
+        ""
+    )
+
+    # Incomplete inspection
+    if summary["incomplete"]:
+
+        table.add_row(
+            Text(tr("Note"), style="muted"),
+            Text(
+                tr("Some checks are incomplete."),
+                style="warning"
+            ),
+            ""
+        )
+
+    # Create summary panel
+    panel = Panel(
+        table,
+        title=Text(
+            tr(" Inspection Summary "),
+            style="summary"
+        ),
+        title_align="center",
+        border_style=status_style,
+        box=box.ROUNDED,
+        padding=(1, 2),
+        width=max(
+            20,
+            min(console.width - 8, 62)
+        ),
+    )
+
+    console.print(
+        Padding(panel, (0, 0, 0, 4))
+    )
+
+    console.print()
+
+def print_quiet(report):
+
+    console.print(
+        f"PyHandoff: {safe_text(report['project_name'])}",
+        style="project"
+    )
+
+    console.print()
+
+    for rule, count in sorted(report["counts"].items()):
+
+        line = Text()
+
+        line.append(
+            f"{rule:<10}",
+            style="rule"
+        )
+
+        line.append(
+            str(count),
+            style="number"
+        )
+
+        console.print(line)
+
+    summary = report["summary"]
+
+    console.print()
+
+    console.print(
+        tr("{warnings} warnings, {errors} errors, {skipped} skipped checks.").format(**summary),
+        style="normal"
+    )
+
+    if summary["incomplete"]:
+
+        console.print(
+            tr("Results may be incomplete."),
+            style="warning"
+        )
+
+
+# ============================================================
+# Main output renderer
+# ============================================================
+
+def render_report(
+    report,
+    elapsed,
+    verbose=False,
+    quiet=False,
+):
+
+
+    # Quiet mode
+    if quiet:
+        print_quiet(report)
+        return
+
+    console.print()
+
+    # Project overview
+    print_overview(
+        report,
+        verbose=verbose
+    )
+
+    separator()
+
+    # Inspection results
+    print_inspection_results(report)
+
+    # Diagnostics
+    print_diagnostics(report)
+
+    # Detailed information
+    if verbose:
+
+        separator()
+
+        print_verbose_details(report)
+
+    # Issues
+    if report["issues"]:
+
+        separator()
+
+        print_issues(
+            report,
+            verbose=verbose
+        )
+
+    else:
+
+        console.print()
+
+    # Final summary
+    print_summary(
+        report,
+        elapsed
+    )
