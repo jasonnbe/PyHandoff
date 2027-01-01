@@ -1,23 +1,36 @@
 # PyHandoff
 
-[English](README.md) · Python 3.10 及以上 · CrossBridge 0.2.0
+**交付 Python 项目前，先查出换台电脑后可能出错的地方。**
 
-PyHandoff 用于在交付 Python 项目前检查接收方可能缺少的文件、依赖、配置和外部程序。工具只解析源码，不导入或运行被检查的项目。Git 检查会调用本机的 Git。
+[English](README.md) · Python 3.10 及以上 · [下载 v0.2.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.0)
+
+项目在 Windows 上运行正常，部署到 Linux 服务器还缺什么？在项目目录里运行下面的命令，无需执行项目代码。
+
+```shell
+pyhandoff check . --target linux --lang zh
+```
+
+### 检查结果示例
+
+```text
+app.py
+├── L1     PH401   winreg [linux]
+├── L4     PH004   assets/logo.png
+└── L5     PH501   ffmpeg [linux]
+```
+
+这个项目在第 1 行导入了 Windows 专属模块，第 4 行引用的图片找不到，第 5 行调用了 FFmpeg。部署前，给导入加上平台判断，补齐图片，再确认服务器上装有 FFmpeg。
 
 ## 快速开始
 
-在源码目录中使用虚拟环境安装，然后指定待检查的项目目录。
+在虚拟环境中安装发行版，然后检查当前项目。
 
 ```shell
-python -m pip install .
-pyhandoff check . --lang zh
-pyhandoff check ./my_project -v --lang zh
-python -m pyhandoff check ./my_project --lang zh
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.2.0/pyhandoff-0.2.0-py3-none-any.whl
+pyhandoff check . -v --lang zh
 ```
 
-直接运行 `pyhandoff` 可交互输入路径。使用 `--help` 查看帮助，使用 `--version` 查看版本。终端默认英文，可用 `--lang zh` 和 `--lang en` 切换。
-
-例如，代码先定义 `sprite = "assets/player.png"`，再调用 `pygame.image.load(sprite)`。如果找不到图片，PH004 会指出加载位置。使用详细模式还可以看到变量定义行，便于核对文件名并补交资源。
+从本地源码安装时，在 PyHandoff 源码目录运行 `python -m pip install .`。直接运行 `pyhandoff` 可交互输入路径。Git 检查会调用本机的 Git。
 
 ## 选择目标系统
 

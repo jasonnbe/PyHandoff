@@ -1,23 +1,36 @@
 # PyHandoff
 
-[简体中文](README.zh-CN.md) · Python 3.10+ · CrossBridge 0.2.0
+**Find out what could break on someone else’s machine before you share your Python project.**
 
-PyHandoff scans a Python project before you share it. It points to files, imports, environment settings and programs that someone else may need. It parses Python source without importing or running the project. Git checks use the local Git executable when available.
+[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.2.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.0)
+
+Your app runs on Windows. Will it run on a Linux server? From your project directory, check the target system without running your code.
+
+```shell
+pyhandoff check . --target linux
+```
+
+### Example report
+
+```text
+app.py
+├── L1     PH401   winreg [linux]
+├── L4     PH004   assets/logo.png
+└── L5     PH501   ffmpeg [linux]
+```
+
+This app imports a Windows-only module on line 1, references a missing image on line 4 and calls FFmpeg on line 5. Guard the import, include the image and confirm that the server has FFmpeg.
 
 ## Get started
 
-From the source directory, install in a virtual environment and scan a project.
+Install the release in a virtual environment, then scan your project.
 
 ```shell
-python -m pip install .
-pyhandoff check .
-pyhandoff check ./my_project --verbose
-python -m pyhandoff check ./my_project --lang zh
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.2.0/pyhandoff-0.2.0-py3-none-any.whl
+pyhandoff check . --verbose
 ```
 
-Run `pyhandoff` without arguments for an interactive path prompt. Use `--version` or `--help` for CLI information.
-
-For example, if `sprite = "assets/player.png"` is followed by `pygame.image.load(sprite)` and the file is missing, PH004 identifies the load site. Verbose mode shows where the path was defined. Check the file name and include the asset in the handoff.
+For a local checkout, run `python -m pip install .` from the PyHandoff source directory. Run `pyhandoff` without arguments for an interactive path prompt. Git checks use the local Git executable when available.
 
 ## Target systems
 
