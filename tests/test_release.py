@@ -103,7 +103,7 @@ env["OUTPUT"] = "value"
     @unittest.skipUnless(shutil.which("git"), "Git unavailable")
     def test_git_resources(self):
         self.write(".gitignore", "ignored.dat\n")
-        self.write("app.py", 'open("tracked.dat")\nopen("new.dat")\nopen("ignored.dat")')
+        self.write("app.py", 'open("tracked.dat", "rb")\nopen("new.dat", "rb")\nopen("ignored.dat", "rb")')
         for name in ["tracked.dat", "new.dat", "ignored.dat"]:
             self.write(name, "")
         for command in [["init", "-q"], ["add", "tracked.dat"]]:

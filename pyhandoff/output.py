@@ -283,6 +283,7 @@ def print_overview(report, verbose=False):
 
     heading(tr("Project Overview"))
 
+    print_value(tr("Target OS"), report["target"])
     file_count = len(report["python_files"])
 
     # Avoid printing huge trees in normal mode
@@ -430,6 +431,10 @@ def issue_detail(issue):
         return tr("Missing environment template ({count} variables)").format(
             count=issue["variable_count"]
         )
+    if issue.get("platforms"):
+        systems = ", ".join(issue["platforms"])
+        prefix = tr("Possible") + " " if issue["confidence"] == "low" else ""
+        return f"{prefix}{detail} [{systems}]"
     return detail
 
 
@@ -906,7 +911,7 @@ def print_summary(report, elapsed):
 def print_quiet(report):
 
     console.print(
-        f"PyHandoff: {safe_text(report['project_name'])}",
+        f"PyHandoff: {safe_text(report['project_name'])} [{report['target']}]",
         style="project"
     )
 

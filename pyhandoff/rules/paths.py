@@ -356,13 +356,15 @@ def check_assignment(node, file_path, resolver):
 # Inspect a single AST
 # ============================================================
 
-def inspect_paths(tree, file_path, resolver=None):
+def inspect_paths(tree, file_path, resolver=None, reach=None):
 
     resolver = resolver or Resolver(tree, file_path)
 
     issues = []
 
     for node in ast.walk(tree):
+        if reach and not reach.reachable(node):
+            continue
 
         # Inspect function calls
         if isinstance(node, ast.Call):

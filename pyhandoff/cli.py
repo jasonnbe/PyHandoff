@@ -12,6 +12,7 @@ from pathlib import Path
 from time import perf_counter
 
 from .config import VERSION
+from .core.targets import SYSTEMS
 
 from .theme import console
 
@@ -50,6 +51,10 @@ def parse_arguments():
     )
     parser.add_argument("-h", "--help", action="help", help=tr("Show help and exit"))
     parser.add_argument("--lang", choices=("en", "zh"), default="en", help=tr("Terminal language"))
+    parser.add_argument(
+        "--target", choices=("all", *SYSTEMS), default="all",
+        help=tr("Target operating system (default: all)"),
+    )
     parser.add_argument("--output", type=Path, help=tr("Write a new JSON file"))
 
     parser.add_argument(
@@ -251,6 +256,7 @@ def main():
                 project_path,
                 python_files,
                 local_modules,
+                target=args.target,
             )
 
             if progress is not None:
@@ -309,6 +315,7 @@ def main():
                 errors=errors,
                 environment_report=environment_report,
                 platform_issues=platform_issues,
+                target=args.target,
             )
 
     except KeyboardInterrupt:

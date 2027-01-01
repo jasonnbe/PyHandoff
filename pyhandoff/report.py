@@ -28,6 +28,7 @@ RULE_NAMES = {
     "PH302": "Git ignored resources",
     **PLATFORM_RULES,
     "PH501": "External programs",
+    "PH507": "Absolute program paths",
 }
 
 
@@ -43,6 +44,8 @@ def create_issue(
     severity="warning",
     references=None,
     origins=(),
+    platforms=None,
+    confidence=None,
 ):
 
     return {
@@ -53,6 +56,7 @@ def create_issue(
         "severity": severity,
         "references": references or [],
         "origins": origins,
+        **({"platforms": platforms, "confidence": confidence} if platforms else {}),
     }
 
 
@@ -180,6 +184,7 @@ def build_report(
     errors,
     environment_report,
     platform_issues=(),
+    target="all",
 ):
 
     issues = []
@@ -281,7 +286,13 @@ def build_report(
         program = item["detail"]
         if program not in programs:
             programs[program] = create_issue(**item)
-        programs[program]["references"].append({"file": item["file"], "line": item["line"]})
+        issue = programs[program]
+        issue["platforms"] = sorted(set(issue["platforms"]).union(item["platforms"]))
+        if item["confidence"] == "high":
+            issue["confidence"] = "high"
+        issue["references"].append({
+            "file": item["file"], "line": item["line"], "platforms": item["platforms"],
+        })
     issues.extend(programs.values())
 
     # ========================================================
@@ -436,7 +447,8 @@ def build_report(
     for rule, title in PLATFORM_RULES.items():
         add_check(title, counts[rule], rule, incomplete=source_incomplete)
 
-    add_check(RULE_NAMES["PH501"], counts["PH501"], "PH501", incomplete=source_incomplete)
+    for rule in ("PH501", "PH507"):
+        add_check(RULE_NAMES[rule], counts[rule], rule, incomplete=source_incomplete)
 
     # ========================================================
     # Summary statistics
@@ -492,6 +504,7 @@ def build_report(
     # ========================================================
 
     return {
+        "target": target,
         "project_path": project_path,
         "project_name": project_path.name or str(project_path),
         "python_files": python_files,

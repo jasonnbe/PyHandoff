@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import PurePath, PurePosixPath
 
 from .aliases import import_bindings, qualified_name
+from .targets import SYSTEMS, evaluate
 
 
 MAX_LENGTH = 8192
@@ -63,8 +64,10 @@ def join(parts, kind):
 class Resolver(ast.NodeVisitor):
     """Index expressions once per file. Unknowns are never executed or guessed."""
 
-    def __init__(self, tree, file_path):
+    def __init__(self, tree, file_path, target="all"):
+        self.target = target
         self.values = {}
+        self.argument_heads = {}
         self.names = {}
         self.bindings = {
             "__file__": Value(PurePath(file_path).as_posix(), anchored=True,
@@ -80,6 +83,12 @@ class Resolver(ast.NodeVisitor):
 
     def visit(self, node):
         super().visit(node)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            binding = self.bindings.get(node.id)
+            if isinstance(binding, (ast.List, ast.Tuple)):
+                self.argument_heads[node] = binding.elts[0]
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            self.names[node] = qualified_name(node, self.bindings)
         if isinstance(node, ast.expr):
             result = self.expression(node)
             if result is not None:
@@ -167,6 +176,17 @@ class Resolver(ast.NodeVisitor):
     def visit_Call(self, node):
         self.names[node] = qualified_name(node.func, self.bindings)
         self.generic_visit(node)
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            self.invalidate_list(node.func.value)
+
+    def invalidate_list(self, name):
+        if isinstance(self.bindings.get(name.id), ast.List):
+            self.bindings[name.id] = None
+
+    def visit_Subscript(self, node):
+        if not isinstance(node.ctx, ast.Load) and isinstance(node.value, ast.Name):
+            self.invalidate_list(node.value)
+        self.generic_visit(node)
 
     def visit_Import(self, node):
         self.bindings.update(import_bindings(node))
@@ -189,6 +209,8 @@ class Resolver(ast.NodeVisitor):
         self.visit(node.value)
         for target in node.targets:
             self.assign(target, self.resolve(node.value))
+            if isinstance(target, ast.Name) and isinstance(node.value, (ast.List, ast.Tuple)) and node.value.elts:
+                self.bindings[target.id] = node.value
 
     def visit_AnnAssign(self, node):
         if node.value:
@@ -260,7 +282,12 @@ class Resolver(ast.NodeVisitor):
 
     def visit_If(self, node):
         self.visit(node.test)
-        self.merge([self.branch(node.body), self.branch(node.orelse)])
+        state = evaluate(node.test, SYSTEMS[self.target], self) if self.target != "all" else None
+        yes, no = self.branch(node.body), self.branch(node.orelse)
+        if state is None:
+            self.merge([yes, no])
+        else:
+            self.bindings.update(yes if state else no)
 
     def visit_Match(self, node):
         self.visit(node.subject)

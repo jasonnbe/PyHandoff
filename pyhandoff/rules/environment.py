@@ -57,13 +57,15 @@ ENV_KEY_PATTERN = re.compile(
 # Collect os module import aliases
 # ============================================================
 
-def collect_os_aliases(tree):
+def collect_os_aliases(tree, reach=None):
 
     os_aliases = set()
     getenv_aliases = set()
     environ_aliases = set()
 
     for node in ast.walk(tree):
+        if reach and not reach.reachable(node):
+            continue
 
         # import os
         # import os as system
@@ -321,13 +323,15 @@ def inspect_environment_subscript(
 # Inspect environment usage in a Python file
 # ============================================================
 
-def inspect_environment(tree, file_path):
+def inspect_environment(tree, file_path, reach=None):
 
     variables = []
 
-    aliases = collect_os_aliases(tree)
+    aliases = collect_os_aliases(tree, reach)
 
     for node in ast.walk(tree):
+        if reach and not reach.reachable(node):
+            continue
 
         result = None
 

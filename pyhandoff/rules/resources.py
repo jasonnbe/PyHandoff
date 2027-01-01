@@ -301,6 +301,7 @@ def inspect_resources(
     project_path,
     file_path,
     resolver=None,
+    reach=None,
 ):
 
     resolver = resolver or Resolver(tree, file_path)
@@ -308,7 +309,7 @@ def inspect_resources(
 
     for node in ast.walk(tree):
 
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.Call) or (reach and not reach.reachable(node)):
             continue
 
         result = inspect_resource_call(

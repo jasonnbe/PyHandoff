@@ -18,6 +18,7 @@ def json_report(report, elapsed):
     data = {
         "schema_version": 1,
         "version": VERSION,
+        "target": report["target"],
         "project": report["project_name"],
         "duration_seconds": round(elapsed, 6),
         "files": [path.relative_to(report["project_path"]) for path in report["python_files"]],

@@ -3,6 +3,7 @@ import ast
 import sys
 import tokenize
 
+from .core.targets import Reachability
 from .core.resolver import Resolver
 from .rules.paths import inspect_paths
 from .rules.platform import inspect_platform
@@ -20,10 +21,12 @@ def parse_python_file(file_path):
     )
 
 
-def extract_imports(tree):
+def extract_imports(tree, reach=None):
     imports = set()
 
     for node in ast.walk(tree):
+        if reach and not reach.reachable(node):
+            continue
 
         if isinstance(node, ast.Import):
 
@@ -38,7 +41,7 @@ def extract_imports(tree):
     return imports
 
 
-def analyze_project(project_path, python_files, local_modules=None):
+def analyze_project(project_path, python_files, local_modules=None, target="all"):
 
     if local_modules is None:
         python_files = list(python_files)
@@ -61,14 +64,16 @@ def analyze_project(project_path, python_files, local_modules=None):
             tree = parse_python_file(file_path)
 
             # Extract imports
-            imports = extract_imports(tree)
-            resolver = Resolver(tree, relative_path)
+            resolver = Resolver(tree, relative_path, target=target)
+            reach = Reachability(tree, resolver, target, local_modules)
+            imports = extract_imports(tree, reach)
 
             # PH001 - Absolute paths
             file_path_issues = inspect_paths(
                 tree,
                 relative_path,
                 resolver,
+                reach,
             )
 
             # PH003 / PH004 - Resources
@@ -77,16 +82,20 @@ def analyze_project(project_path, python_files, local_modules=None):
                 project_path,
                 relative_path,
                 resolver,
+                reach,
             )
 
             # PH201 / PH202 - Environment variables
             file_environment = inspect_environment(
                 tree,
-                relative_path
+                relative_path,
+                reach,
             )
 
-            file_platform = inspect_platform(tree, relative_path, local_modules)
-            file_platform.extend(inspect_external(tree, relative_path, resolver))
+            file_platform = inspect_platform(
+                tree, relative_path, local_modules, resolver=resolver, reach=reach
+            )
+            file_platform.extend(inspect_external(tree, relative_path, resolver, reach=reach))
 
         except (
             SyntaxError,

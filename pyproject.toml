@@ -7,6 +7,8 @@ name = "pyhandoff"
 dynamic = ["version"]
 description = "Static portability checks for Python project handoffs"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{name = "Jasonnbe"}]
 dependencies = [

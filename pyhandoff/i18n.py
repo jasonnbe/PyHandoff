@@ -1,6 +1,12 @@
 """Terminal translations. Rule IDs and machine-readable statuses stay stable."""
 
 ZH = {
+    "Target OS": "目标系统",
+    "Possible": "可能涉及",
+    "Target operating system (default: all)": "目标操作系统（默认 all）",
+    "Implicit file encoding": "未指定文本编码",
+    "Incompatible filenames": "文件名不兼容",
+    "Absolute program paths": "外部程序绝对路径",
     "Python Project Portability Inspector": "Python 项目交付与可移植性检查工具",
     "Show help and exit": "显示帮助并退出",
     "Terminal language": "终端语言",

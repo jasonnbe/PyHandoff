@@ -4,31 +4,29 @@ import ast
 import re
 from pathlib import PureWindowsPath
 
+from ..core.resolver import Resolver
+from ..core.targets import ALL, UNIX, WINDOWS, UNIX_MODULES, WINDOWS_MODULES, Reachability
+from .external import command_path
+from .resources import get_resource_argument, RESOURCE_FUNCTIONS
+
 
 PLATFORM_RULES = {
     "PH401": "Windows-only modules",
     "PH402": "Unix-only modules",
     "PH403": "Platform-specific commands",
+    "PH404": "Implicit file encoding",
     "PH405": "Platform-specific executables",
+    "PH406": "Incompatible filenames",
     "PH407": "Platform-specific system calls",
 }
 
-WINDOWS_MODULES = {
-    "winreg", "msvcrt", "winsound", "_winapi", "nt", "win32api",
-    "win32com", "win32con", "win32gui", "win32process", "pythoncom",
-}
-UNIX_MODULES = {
-    "fcntl", "grp", "pwd", "termios", "tty", "pty", "posix", "resource",
-    "syslog", "spwd", "nis", "crypt", "readline",
-}
-
 WINDOWS_COMMANDS = {
-    "cls", "dir", "copy", "del", "ren", "xcopy", "robocopy",
+    "cls", "pause", "dir", "copy", "del", "ren", "xcopy", "robocopy",
     "ipconfig", "tasklist", "taskkill", "cmd", "powershell", "reg", "wmic",
 }
 UNIX_COMMANDS = {
     "ls", "rm", "cp", "mv", "chmod", "chown", "grep", "sed", "awk",
-    "uname", "sudo", "clear", "bash", "sh", "systemctl", "apt", "yum",
+    "uname", "sudo", "clear", "bash", "sh",
 }
 
 SYSTEM_CALLS = {
@@ -40,23 +38,6 @@ SYSTEM_CALLS = {
     },
 }
 
-# Keyword for the command argument when no positional argument is supplied.
-COMMAND_CALLS = {
-    "os.system": "command",
-    "os.popen": "cmd",
-    "subprocess.run": "args",
-    "subprocess.Popen": "args",
-    "subprocess.call": "args",
-    "subprocess.check_call": "args",
-    "subprocess.check_output": "args",
-    "subprocess.getoutput": "cmd",
-    "subprocess.getstatusoutput": "cmd",
-    "asyncio.create_subprocess_exec": "program",
-    "asyncio.create_subprocess_shell": "cmd",
-}
-
-# Preserve Windows backslashes even when scanning on Unix.
-COMMAND_HEAD = re.compile(r"""^\s*("[^"]+"|'[^']+'|[^\s;&|<>]+)""")
 WINDOWS_SUFFIXES = {".exe", ".bat", ".cmd"}
 
 
@@ -66,129 +47,123 @@ def literal(node):
     return None
 
 
-class PlatformVisitor(ast.NodeVisitor):
-    def __init__(self, file_path, local_modules):
-        self.file_path = file_path
-        self.local_modules = local_modules
-        self.aliases = {}
-        self.issues = []
+COMMAND_PLATFORMS = {
+    **{name: WINDOWS for name in WINDOWS_COMMANDS},
+    **{name: UNIX for name in UNIX_COMMANDS},
+    **{name: {"linux"} for name in ("xdg-open", "apt", "yum", "systemctl")},
+    "open": {"macos"},
+}
+RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", re.I)
 
-    def warn(self, node, rule, detail):
-        self.issues.append({
-            "rule": rule,
-            "file": self.file_path,
-            "line": node.lineno,
-            "detail": detail,
-        })
 
-    def check_module(self, node, module):
-        root = module.partition(".")[0]
-        if root in self.local_modules:
-            return
-        if root in WINDOWS_MODULES:
-            self.warn(node, "PH401", module)
-        elif root in UNIX_MODULES:
-            self.warn(node, "PH402", module)
+def incompatible_filename(text):
+    if not text or "://" in text or text.startswith("data:"):
+        return False
+    path = PureWindowsPath(text)
+    for part in path.parts:
+        if part in (path.anchor, ".", ".."):
+            continue
+        if RESERVED.match(part) or part.endswith((" ", ".")) or re.search(r'[<>:"|?*\x00-\x1f]', part):
+            return True
+    return False
 
-    def visit_Import(self, node):
-        for alias in node.names:
-            self.check_module(alias, alias.name)
-            root = alias.name.partition(".")[0]
-            self.aliases[alias.asname or root] = alias.name if alias.asname else root
 
-    def visit_ImportFrom(self, node):
-        if not node.level:
-            self.check_module(node, node.module)
-        for alias in node.names:
-            self.aliases[alias.asname or alias.name] = (
-                None if node.level else f"{node.module}.{alias.name}"
-            )
+def implicit_encoding(node, function, resolver):
+    if any(isinstance(arg, ast.Starred) for arg in node.args) or any(
+            kw.arg is None for kw in node.keywords):
+        return False
+    kwargs = {kw.arg: kw.value for kw in node.keywords}
 
-    def visit_Name(self, node):
-        if isinstance(node.ctx, (ast.Store, ast.Del)):
-            self.aliases.pop(node.id, None)
+    def argument(index, key):
+        return node.args[index] if len(node.args) > index else kwargs.get(key)
 
-    def visit_FunctionDef(self, node):
-        self.aliases.pop(node.name, None)
-        outer = self.aliases
-        self.aliases = outer.copy()
-        for arg in ast.iter_child_nodes(node.args):
-            if isinstance(arg, ast.arg):
-                self.aliases.pop(arg.arg, None)
-        self.generic_visit(node)
-        self.aliases = outer
+    if function in ("open", "io.open", "Path.open"):
+        offset = 0 if function == "Path.open" else 1
+        mode = argument(offset, "mode")
+        if mode is not None:
+            value = resolver.resolve(mode)
+            if not value or value.kind != "str" or "b" in value.text:
+                return False
+        encoding = argument(offset + 2, "encoding")
+    elif function in ("Path.read_text", "Path.write_text"):
+        encoding = argument(int(function == "Path.write_text"), "encoding")
+    else:
+        return False
+    return encoding is None or (isinstance(encoding, ast.Constant) and encoding.value is None)
 
-    visit_AsyncFunctionDef = visit_FunctionDef
 
-    def visit_ClassDef(self, node):
-        outer = self.aliases
-        self.aliases = outer.copy()
-        self.generic_visit(node)
-        self.aliases = outer
-        outer.pop(node.name, None)
+def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=None, reach=None):
+    resolver = resolver or Resolver(tree, file_path, target=target)
+    reach = reach or Reachability(tree, resolver, target, local_modules)
+    issues = []
+    seen = set()
 
-    def function_name(self, func):
-        if isinstance(func, ast.Name):
-            return self.aliases.get(func.id)
-        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            module = self.aliases.get(func.value.id)
-            if module:
-                return f"{module}.{func.attr}"
-        return None
+    def warn(rule, detail, affected, *, likely=False):
+        platforms = context.systems & affected
+        key = (rule, node.lineno, detail, tuple(sorted(platforms)))
+        if platforms and key not in seen:
+            seen.add(key)
+            issues.append(dict(rule=rule, file=file_path, line=node.lineno, detail=detail,
+                               platforms=sorted(platforms),
+                               confidence="low" if context.uncertain or likely else "high"))
 
-    def check_executable(self, node, value):
-        if not value or "://" in value or "\n" in value:
-            return
-        path = PureWindowsPath(value)
-        if path.suffix.lower() in WINDOWS_SUFFIXES:
-            self.warn(node, "PH405", f"{value} (Windows)")
+    def executable(text):
+        if text and "://" not in text and "\n" not in text:
+            if PureWindowsPath(text).suffix.lower() in WINDOWS_SUFFIXES:
+                warn("PH405", f"{text} (Windows)", UNIX)
 
-    def visit_Assign(self, node):
-        value = literal(node.value)
-        # Without an execution context, avoid treating prose as a bare filename.
-        if value and ("/" in value or "\\" in value or not any(c.isspace() for c in value)):
-            self.check_executable(node.value, value)
-        self.generic_visit(node)
+    for node, context in reach.nodes.items():
+        if not context.systems or isinstance(node, ast.Subscript):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if context.optional or (isinstance(node, ast.ImportFrom) and node.level):
+                continue
+            modules = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+            for module in modules:
+                root = module.partition(".")[0]
+                if root in local_modules:
+                    continue
+                if root in WINDOWS_MODULES:
+                    warn("PH401", module, UNIX)
+                elif root in UNIX_MODULES:
+                    warn("PH402", module, WINDOWS)
+            continue
 
-    visit_AnnAssign = visit_Assign
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            text = literal(node.value)
+            if text and ("/" in text or "\\" in text or not any(c.isspace() for c in text)):
+                executable(text)
+            continue
 
-    def check_command(self, arg):
-        if isinstance(arg, (ast.List, ast.Tuple)):
-            if not arg.elts:
-                return
-            arg = arg.elts[0]
-            program = literal(arg)
-        else:
-            match = COMMAND_HEAD.match(literal(arg) or "")
-            program = match.group(1).strip().strip("\"'") if match else None
-        if not program:
-            return
-
-        self.check_executable(arg, program)
-        name = PureWindowsPath(program).name
-        if name.lower() in WINDOWS_COMMANDS:
-            self.warn(arg, "PH403", f"{name} (Windows)")
-        elif name in UNIX_COMMANDS:
-            self.warn(arg, "PH403", f"{name} (Unix)")
-
-    def visit_Call(self, node):
-        function = self.function_name(node.func)
-        for platform, calls in SYSTEM_CALLS.items():
+        function = resolver.function_name(node)
+        for label, calls in SYSTEM_CALLS.items():
             if function in calls:
-                self.warn(node, "PH407", f"{function}() ({platform})")
+                warn("PH407", f"{function}() ({label})", UNIX if label == "Windows" else WINDOWS)
 
-        if function in COMMAND_CALLS:
-            keywords = {kw.arg: kw.value for kw in node.keywords}
-            arg = node.args[0] if node.args else keywords.get(COMMAND_CALLS[function])
-            self.check_command(arg)
-            executable = keywords.get("executable")
-            self.check_executable(executable, literal(executable))
-        elif function in {"os.startfile", "pathlib.Path", "shutil.which"} and node.args:
-            self.check_executable(node.args[0], literal(node.args[0]))
-        self.generic_visit(node)
+        path = None
+        if function in {"pathlib.Path", "Path"}:
+            path = resolver.resolve(node)
+        elif function in RESOURCE_FUNCTIONS or function == "os.startfile":
+            path = resolver.resolve(get_resource_argument(node))
+        elif isinstance(node.func, ast.Attribute):
+            receiver = resolver.resolve(node.func.value)
+            if receiver and receiver.kind == "path":
+                function = f"Path.{node.func.attr}"
+                path = receiver
 
+        if implicit_encoding(node, function, resolver):
+            warn("PH404", f"{function}()", ALL, likely=True)
+        if path and incompatible_filename(path.text):
+            warn("PH406", path.text, WINDOWS)
+        if function in {"os.startfile", "pathlib.Path", "Path"} and node.args:
+            executable(literal(node.args[0]))
 
-def inspect_platform(tree, file_path, local_modules=()):
-    visitor = PlatformVisitor(file_path, local_modules)
-    visitor.visit(tree)
-    return sorted(visitor.issues, key=lambda item: item["line"])
+        command = command_path(node, resolver)
+        if command:
+            executable(command)
+            name = PureWindowsPath(command).name
+            key = name.lower() if name.lower() in WINDOWS_COMMANDS else name
+            supported = COMMAND_PLATFORMS.get(key)
+            if supported:
+                warn("PH403", name, ALL - supported, likely=True)
+    return sorted(issues, key=lambda issue: issue["line"])

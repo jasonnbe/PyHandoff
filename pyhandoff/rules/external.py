@@ -4,7 +4,27 @@ import ast
 import re
 from pathlib import PureWindowsPath
 
-from .platform import COMMAND_CALLS, COMMAND_HEAD
+from ..core.targets import Reachability
+from .paths import get_path_type
+
+# Keyword for the command argument when no positional argument is supplied.
+COMMAND_CALLS = {
+    "os.system": "command",
+    "os.popen": "cmd",
+    "subprocess.run": "args",
+    "subprocess.Popen": "args",
+    "subprocess.call": "args",
+    "subprocess.check_call": "args",
+    "subprocess.check_output": "args",
+    "subprocess.getoutput": "cmd",
+    "subprocess.getstatusoutput": "cmd",
+    "asyncio.create_subprocess_exec": "program",
+    "asyncio.create_subprocess_shell": "cmd",
+}
+
+# Preserve Windows backslashes even when scanning on Unix.
+COMMAND_HEAD = re.compile(r"""^\s*("[^"]+"|'[^']+'|[^\s;&|<>]+)""")
+
 
 
 SHELL_BUILTINS = {
@@ -14,15 +34,19 @@ SHELL_BUILTINS = {
 }
 
 
-def program_name(node, resolver):
+def command_path(node, resolver):
     name = resolver.function_name(node)
     if name not in COMMAND_CALLS and name != "shutil.which":
         return None
     keywords = {kw.arg: kw.value for kw in node.keywords}
     arg = node.args[0] if node.args else keywords.get(COMMAND_CALLS.get(name, "cmd"))
     command_line = name not in {"shutil.which", "asyncio.create_subprocess_exec"}
-    if "executable" in keywords:
-        arg = keywords["executable"]
+    override = keywords.get("executable")
+    if override and not (isinstance(override, ast.Constant) and override.value is None):
+        arg = override
+        command_line = False
+    elif arg in resolver.argument_heads:
+        arg = resolver.argument_heads[arg]
         command_line = False
     elif isinstance(arg, (ast.List, ast.Tuple)):
         arg = arg.elts[0] if arg.elts else None
@@ -36,8 +60,13 @@ def program_name(node, resolver):
         if not match:
             return None
         text = match.group(1).strip("\"'")
-    if not text or text.startswith(("-", "$", "%", "~")) or any(c in text for c in "\r\n\0="):
+    if (not text or text.startswith(("-", "$", "%", "~")) or "://" in text
+            or any(c in text for c in "\r\n\0=")):
         return None
+    return text
+
+
+def program_name(text):
     program = PureWindowsPath(text).name
     if not program or program.lower() in SHELL_BUILTINS:
         return None
@@ -46,11 +75,22 @@ def program_name(node, resolver):
     return program
 
 
-def inspect_external(tree, file_path, resolver):
+def inspect_external(tree, file_path, resolver, target="all", reach=None):
+    reach = reach or Reachability(tree, resolver, target)
     issues = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            program = program_name(node, resolver)
-            if program:
-                issues.append(dict(rule="PH501", file=file_path, line=node.lineno, detail=program))
+    for node, context in reach.nodes.items():
+        if not isinstance(node, ast.Call) or not context.systems:
+            continue
+        text = command_path(node, resolver)
+        if not text:
+            continue
+        program = program_name(text)
+        confidence = "low" if context.uncertain or resolver.function_name(node) == "shutil.which" else "high"
+        def add(rule, detail):
+            issues.append(dict(rule=rule, file=file_path, line=node.lineno, detail=detail,
+                               platforms=sorted(context.systems), confidence=confidence))
+        if program:
+            add("PH501", program)
+        if get_path_type(text):
+            add("PH507", text)
     return sorted(issues, key=lambda issue: issue["line"])
