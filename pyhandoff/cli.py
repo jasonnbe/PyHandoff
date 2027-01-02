@@ -28,11 +28,12 @@ from .analyzer import (
     classify_imports,
 )
 
+from .rules.delivery import VERIFY
 from .rules.git import inspect_git
 from .rules.resources import check_spelling, impact_references
 from .rules.dependencies import resolve_package_name
 
-from .report import build_report, RULE_NAMES
+from .report import build_report, collect_dependencies, RULE_NAMES
 
 from .output import (
     print_header,
@@ -61,6 +62,15 @@ def parse_arguments():
         "--target", choices=("all", *SYSTEMS), default="all",
         help=tr("Target operating system (default: all)"),
     )
+    parser.add_argument("--asset", action="append", default=[], metavar="PATH",
+                        help=tr("Require a project-relative file (repeatable)"))
+    parser.add_argument("--delivery", action="store_true", help=tr("Check delivery risks and Git changes"))
+    parser.add_argument("--hash-resources", action="store_true", help=tr("Record SHA-256 checksums in a JSON manifest"))
+    parser.add_argument("--root", type=Path, help=tr("Recipient project directory"))
+    parser.add_argument("--venv", type=Path, help=tr("Verify metadata in this virtual environment"))
+    parser.add_argument("--extra", action="append", default=[], metavar="GROUP",
+                        help=tr("Require a pyproject optional group (repeatable)"))
+    parser.add_argument("--include-aux", action="store_true", help=tr("Verify auxiliary dependencies and resources"))
     parser.add_argument("--manifest", type=Path, metavar="FILE", help=tr("Write a new handoff checklist (.md or .json)"))
     parser.add_argument("--sarif", type=Path, metavar="FILE", help=tr("Write a new SARIF 2.1.0 report"))
     parser.add_argument("--verify-external", action="store_true", help=tr("Check local external paths for the manifest"))
@@ -74,7 +84,7 @@ def parse_arguments():
     parser.add_argument("--explain", type=str.upper, choices=RULE_NAMES, metavar="RULE",
                         help=tr("Explain one rule without scanning"))
     parser.add_argument("--ignore-rule", action="append", default=[], type=str.upper, metavar="RULE",
-                        choices=[r for r in RULE_NAMES if r != "PARSE"], help=tr("Omit a rule (repeatable)"))
+                        choices=[r for r in RULE_NAMES if r != "PARSE" and r not in VERIFY], help=tr("Omit a rule (repeatable)"))
     parser.add_argument("--incremental", action="store_true", help=tr("Reuse unchanged static analysis"))
     parser.add_argument("--impact", metavar="PATH", help=tr("Find references to a project resource"))
     parser.add_argument("--strict", action="store_true", help=tr("Exit with code 1 on warnings"))
@@ -89,7 +99,7 @@ def parse_arguments():
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["check", "rules"],
+        choices=["check", "rules", "verify"],
         help=tr("Inspect a Python project"),
     )
 
@@ -125,6 +135,18 @@ def parse_arguments():
     )
 
     args = parser.parse_intermixed_args()
+    if (args.command == "rules" or args.explain) and (args.asset or args.delivery or args.hash_resources):
+        parser.error("Delivery options require a scan")
+    if args.command == "verify":
+        if not args.path or any((args.asset, args.manifest, args.delivery, args.hash_resources, args.pst, args.explain,
+                                 args.sarif, args.incremental, args.browse, args.reference, args.impact,
+                                 args.ignore_rule, args.exclude, args.virtual_clone, args.target != "all",
+                                 args.stubs, args.no_auto_root, args.no_notebooks)):
+            parser.error("verify requires a JSON handoff manifest and verification options")
+    elif args.root or args.venv or args.include_aux or args.extra:
+        parser.error("--root, --venv, --extra and --include-aux require verify")
+    if args.hash_resources and (not args.manifest or args.manifest.suffix.lower() != ".json"):
+        parser.error("--hash-resources requires --manifest FILE.json")
     if args.verify_external and not args.manifest:
         parser.error("--verify-external requires --manifest")
     if args.manifest and (args.explain or args.manifest.suffix.lower() not in {".md", ".json"}
@@ -190,7 +212,7 @@ def get_project_path():
 # Main application
 # ============================================================
 
-def inspect_project(project_path, python_files, single_file, target, progress, revision=None, impact=None, incremental=False, ignored=()):
+def inspect_project(project_path, python_files, single_file, target, progress, revision=None, impact=None, incremental=False, ignored=(), delivery=False, assets=()):
     # Analyze Python files
     dynamic = []
     metrics = Counter()
@@ -234,6 +256,9 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
         progress.stage("Inspecting Git repository...")
 
     # Git inspection
+    if assets:
+        from .rules.delivery import add_assets
+        add_assets(project_path, resources, assets)
     check_spelling(project_path, resources)
     git_report = inspect_git(project_path, resources, python_files, revision)
 
@@ -249,7 +274,13 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
         progress.stage("Generating inspection report...")
 
     # Build unified report
+    deps = collect_dependencies(project_path, dependencies, project_imports, path_imports, roles)
+    core_syntax = {p: v for p, v in syntax.items() if roles[p.as_posix()] == "core"}
+    version = python_versions(
+        deps["files"], core_syntax or syntax, errors, project_path, {resolve_package_name(m) for m in deps["core"]},
+    )
     report = build_report(
+        dependency_report=deps, delivery=delivery, version=version,
         project_path=project_path,
         python_files=python_files,
         project_imports=project_imports,
@@ -264,14 +295,10 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
         target=target,
     )
 
-    deps = report["dependency_report"]
+    report["python_version"] = version
     report["entry_points"] = entries
     if report["project_type"] in {"library", "script"} and any(e["kind"] == "console" for e in entries):
         report["project_type"] = "cli"
-    core_syntax = {p: v for p, v in syntax.items() if roles[p.as_posix()] == "core"}
-    report["python_version"] = python_versions(
-        deps["files"], core_syntax or syntax, errors, project_path, {resolve_package_name(m) for m in deps["core"]},
-    )
     if core_syntax:
         extra = max(((v[0], p.as_posix()) for p, v in syntax.items() if p not in core_syntax and v[0]), default=None)
         if extra:
@@ -286,6 +313,10 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
 def main():
 
     args = parse_arguments()
+
+    if args.command == "verify":
+        from .verify import run_verify
+        return run_verify(args)
 
     if args.explain:
         from .explain import ADVICE
@@ -410,12 +441,14 @@ def main():
                 print(tr("No Python files found."), file=sys.stderr)
                 return 1
 
+            if args.asset and len(groups) != 1:
+                raise ValueError("--asset requires a single project root")
             results = []
             for base, files, marker in groups:
                 started = perf_counter()
                 report = inspect_project(
                     base, files, single_file, args.target, progress, revision=args.virtual_clone,
-                    impact=args.impact, incremental=args.incremental, ignored=args.ignore_rule,
+                    impact=args.impact, incremental=args.incremental, ignored=args.ignore_rule, delivery=args.delivery, assets=args.asset,
                 )
                 report["project_root"] = base.relative_to(project_path).as_posix()
                 report["root_marker"] = marker
@@ -446,7 +479,7 @@ def main():
     if args.manifest:
         from .manifest import write_manifest
         try:
-            write_manifest(args.manifest, results, args.lang, args.verify_external)
+            write_manifest(args.manifest, results, args.lang, args.verify_external, args.hash_resources)
         except (OSError, ValueError) as error:
             print(f"[ERROR] {error}", file=sys.stderr)
             return 2

@@ -190,6 +190,7 @@ def python_versions(files, evidence, incomplete, root, packages):
         data["minimum"], data["upper_bound"], data["conflict"] = bounds(specs, syntax)
     except ValueError:
         data["invalid"].append(data["source"])
+    data["specifier"] = str(specs)
     installed = installed_requirements(root, packages)
     data["installed"] = installed
     data["environment"] = None

@@ -43,6 +43,7 @@ def report_data(report, elapsed):
         **({"impact": report["impact"]} if "impact" in report else {}),
         "auxiliary_environment": report["environment"].get("auxiliary", {}),
         "git_error": report["git"]["error"],
+        **({"delivery_audit": report["git"]["audit"]} if "audit" in report["git"] else {}),
         "resources": report["resources"],
         "dynamic": report["dynamic"],
         "checks": report["checks"],

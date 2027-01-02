@@ -2,13 +2,20 @@
 
 **交付 Python 项目前，先查出换台电脑后可能出错的地方。**
 
-[English](README.md) · Python 3.10 及以上 · [下载 v0.5.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.1)
+[English](README.md) · Python 3.10 及以上 · [下载 v0.6.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.6.0)
 
 项目在 Windows 上运行正常，部署到 Linux 服务器还缺什么？在项目目录里运行下面的命令，无需执行项目代码。
 
 ```shell
 pyhandoff check . --target linux --lang zh --manifest HANDOFF.md
 ```
+
+**v0.6.0 · Verify** 支持[接收方环境验证](VERIFY.md)，可核对 Python 版本、已安装依赖和关键文件。
+
+~~~shell
+python -m pyhandoff check . --delivery --hash-resources --manifest handoff.json --lang zh
+python -m pyhandoff verify handoff.json --venv .venv --lang zh
+~~~
 
 ### 检查结果示例
 
@@ -26,7 +33,7 @@ app.py
 在虚拟环境中安装发行版，然后检查当前项目。
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.1/pyhandoff-0.5.1-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.6.0/pyhandoff-0.6.0-py3-none-any.whl
 pyhandoff check . -v --lang zh
 ```
 

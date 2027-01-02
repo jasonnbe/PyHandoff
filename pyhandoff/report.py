@@ -3,6 +3,7 @@ from pathlib import Path
 from collections import Counter
 
 from .rules.platform import PLATFORM_RULES
+from .rules.delivery import DELIVERY, VERIFY, inspect_delivery
 from .check_status import check_results
 
 from .rules.dependencies import (
@@ -19,6 +20,7 @@ from .rules.dependencies import (
 # ============================================================
 
 RULE_NAMES = {
+    **DELIVERY, **VERIFY,
     "PARSE": "Source parsing",
     "PH001": "Absolute paths",
     "PH003": "Working directory",
@@ -101,9 +103,10 @@ def collect_dependencies(
     results = {}
     complete = True
     constraints = {}
+    evidence = dict(runtime={}, sources=[])
     declared = set()
     if files:
-        declared, complete = load_dependencies(files, diagnostics, constraints)
+        declared, complete = load_dependencies(files, diagnostics, constraints, evidence)
     if files and third_party:
         results = compare_dependencies(third_party, declared, complete)
         for module in sorted(core):
@@ -120,7 +123,7 @@ def collect_dependencies(
     ]
     return {
         "files": files, "results": results, "issues": issues, "complete": complete,
-        "declared": declared, "constraints": constraints, "diagnostics": diagnostics, "usage": usage, "core": core, "auxiliary": auxiliary,
+        "evidence": evidence, "declared": declared, "constraints": constraints, "diagnostics": diagnostics, "usage": usage, "core": core, "auxiliary": auxiliary,
     }
 
 
@@ -145,6 +148,9 @@ def build_report(
     ignored=(),
     path_imports=None,
     roles=None,
+    dependency_report=None,
+    delivery=False,
+    version=None,
 ):
 
     issues = []
@@ -153,7 +159,7 @@ def build_report(
     # Dependency inspection
     # ========================================================
 
-    dependency_report = collect_dependencies(
+    dependency_report = dependency_report or collect_dependencies(
         project_path,
         dependencies,
         project_imports,
@@ -292,7 +298,11 @@ def build_report(
     # Count issues
     # ========================================================
 
-    names = RULE_NAMES.copy()
+    if delivery:
+        for rule, file, line, detail in inspect_delivery(
+                project_path, roles, dependency_report, resources, dynamic, git_report, version):
+            issues.append(create_issue(rule, file, line, detail))
+    names = {k: v for k, v in RULE_NAMES.items() if k not in VERIFY and (delivery or k not in DELIVERY)}
     if not git_report.get("commit"):
         names.pop("PH312")
     for code in ignored:

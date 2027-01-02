@@ -8,6 +8,7 @@ import stat
 
 from .json_reporter import _encode
 from .rules.dependencies import resolve_package_name
+from .rules.delivery import DELIVERY, checksum, file_problem, local_path
 from .rules.git import delivery_snapshot
 from .scanner import is_link
 
@@ -63,7 +64,7 @@ def inventory(report, verify=False):
             external.add(item["resource"])
         elif item.get("kind") != "directory" and item["status"] in {"FOUND", "CWD_RISK", "CASE_MISMATCH"}:
             inputs.add(path)
-        assets.add((role(item["file"]), path, item.get("kind", "file"), item["status"]))
+        assets.add(("core" if item.get("function") == "--asset" else role(item["file"]), path, item.get("kind", "file"), item["status"]))
     programs = [dict(name=i["detail"], platforms=i["platforms"], confidence=i["confidence"],
                      scopes=sorted({role(r["file"]) for r in i["references"]}))
                 for i in report["issues"] if i["rule"] == "PH501"]
@@ -74,19 +75,25 @@ def inventory(report, verify=False):
         pending.append(dict(file=item["file"], line=item["line"], function=item["function"],
                             reason=item["reason"], candidates=choices))
     runtime_rules = {"PH005", "PH204", "PH502", "PH503", "PH504", "PH505", "PH506"}
-    runtime_risks = [dict(rule=i["rule"], file=i["file"], line=i["line"], detail=i["detail"])
+    runtime_risks = [dict(rule=i["rule"], scope=role(i["file"]) if i["file"] else "core", file=i["file"], line=i["line"], detail=i["detail"])
                      for i in report["issues"] if i["rule"] in runtime_rules]
     return dict(project=report["project_name"], root=report["project_root"], marker=report["root_marker"],
                 type=report["project_type"], target=report["target"], sources=len(roles),
                 entries=report["entry_points"], python=report["python_version"], declarations=files,
+                extras=deps["evidence"].get("extras", {}),
+                runtime_requirements=deps["evidence"]["runtime"],
+                source_files=sorted(k for k, v in roles.items() if v == "core"),
+                auxiliary_sources=sorted(k for k, v in roles.items() if v != "core"),
+                declaration_errors=bool(deps["diagnostics"]),
                 lock_and_environment_files=locks, packages=packages, other_declarations=other,
                 templates=templates, environment=variables,
                 programs=programs, resources=[dict(scope=s, path=p, kind=k, status=t) for s,p,k,t in sorted(assets)],
                 external_paths={path: external_state(root, path) if verify else "UNVERIFIED" for path in sorted(external)},
-                git=delivery_snapshot(root, report["git"], inputs), unresolved=pending, counts=report["counts"],
+                git=report["git"].get("audit") or delivery_snapshot(root, report["git"], inputs), unresolved=pending, counts=report["counts"],
                 ignored=report["ignored_rules"], incomplete=[c["rule"] for c in report["checks"] if c["incomplete"]],
-                platform_risks=[dict(rule=i["rule"], file=i["file"], line=i["line"], platforms=i["platforms"])
+                platform_risks=[dict(rule=i["rule"], scope=role(i["file"]) if i["file"] else "core", file=i["file"], line=i["line"], platforms=i["platforms"])
                                 for i in report["issues"] if i["rule"].startswith("PH4") and "platforms" in i],
+                delivery_findings=[i for i in report["issues"] if i["rule"] in DELIVERY],
                 runtime_risks=runtime_risks)
 
 
@@ -172,6 +179,9 @@ def markdown(projects, zh):
                      + "".join(" " + code(spec) for spec in d["constraints"])
                      + " · " + label(d["status"]) + " · " + scopes(d)
                      for d in p["packages"] if ("core" in d["scopes"]) == core])
+        if p["extras"]:
+            section("Optional groups", "可选功能组",
+                    [code(name) + " · " + code(", ".join(group)) for name, group in p["extras"].items()])
         if p["other_declarations"]:
             section("Other declarations · may include extras and development tools", "其他声明 · 可能包含可选包和开发工具",
                     [code(name) + "".join(" " + code(v) for v in specs)
@@ -189,6 +199,9 @@ def markdown(projects, zh):
                 [code(d["path"]) + " · " + resource_label(d["status"]) + " · " + label(d["scope"]) for d in p["resources"]])
         section("Absolute or external paths · sender only", "绝对路径或项目外路径 · 仅代表发送方",
                 [code(path) + " · " + label(state) for path, state in p["external_paths"].items()])
+        if p["delivery_findings"]:
+            section("Delivery findings", "交付检查发现",
+                    [code(d["rule"]) + " · " + code(d["detail"]) for d in p["delivery_findings"]])
         delivery = [code(git["commit"] or unknown)]
         if git["error"]:
             delivery.append(label(git["error"]))
@@ -210,8 +223,17 @@ def markdown(projects, zh):
     return "\n".join(lines) + "\n"
 
 
-def write_manifest(path, results, language, verify):
+def write_manifest(path, results, language, verify, hash_resources=False):
     projects = [inventory(report, verify) for report, _ in results]
+    if hash_resources:
+        for project, (report, _) in zip(projects, results):
+            hashes = project["sha256"] = {}
+            for item in project["resources"]:
+                name = item["path"]
+                if name not in hashes and item["kind"] == "file" and item["status"] == "FOUND":
+                    source = local_path(report["project_path"], name)
+                    if source.is_file() and file_problem(source, source.stat().st_size) != "PH010":
+                        hashes[name] = checksum(source)
     if path.suffix.lower() == ".json":
         text = json.dumps(dict(schema_version=1, projects=projects), default=_encode, indent=2) + "\n"
     else:

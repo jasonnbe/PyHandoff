@@ -1,4 +1,4 @@
-include README.zh-CN.md AI.md
+include README.zh-CN.md AI.md VERIFY.md
 include requirements.txt
 recursive-include tests *.py
 include CHANGELOG.md ROADMAP.md report.schema.json

@@ -306,7 +306,7 @@ def delivery_snapshot(root, report, inputs):
     result.update(commit=commit, missing=sorted(inputs - files))
     for key, args in (
         ("staged", ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--relative",
-                    "--name-only", "-z", "--no-renames", commit, "--", "."]),
+                    "--name-only", "-z", "--no-renames", "HEAD", "--", "."]),
         ("modified", ["ls-files", "--modified", "-z", "--", "."]),
     ):
         query = run_git(root, args)

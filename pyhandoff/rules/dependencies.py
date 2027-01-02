@@ -7,7 +7,7 @@ from ..display import separator
 from ..core.declarations import DEPENDENCY_FILES, Declarations, find_dependency_files
 
 
-def load_dependencies(dependency_files, diagnostics=None, constraints=None):
+def load_dependencies(dependency_files, diagnostics=None, constraints=None, evidence=None):
     if not dependency_files:
         return set(), True
     name, path = next(iter(dependency_files.items()))
@@ -19,6 +19,11 @@ def load_dependencies(dependency_files, diagnostics=None, constraints=None):
         diagnostics.extend(parser.diagnostics)
     if constraints is not None:
         constraints.update({k: sorted(v) for k, v in parser.constraints.items()})
+    if evidence is not None:
+        evidence.update(runtime={k: sorted(v) for k, v in sorted(parser.runtime.items())},
+                        extras={label: {k: sorted(v) for k, v in sorted(group.items())}
+                                for label, group in sorted(parser.extras.items())},
+                        sources=sorted(parser.sources))
     return parser.packages, not parser.diagnostics
 
 

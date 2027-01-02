@@ -2,13 +2,20 @@
 
 **Find out what could break on someone else’s machine before you share your Python project.**
 
-[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.5.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.1)
+[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.6.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.6.0)
 
 Your app runs on Windows. Will it run on a Linux server? From your project directory, check the target system without running your code.
 
 ```shell
 pyhandoff check . --target linux --manifest HANDOFF.md
 ```
+
+**v0.6.0 · Verify** — [Check a handoff](VERIFY.md) against the recipient’s Python environment, installed packages and files.
+
+~~~shell
+python -m pyhandoff check . --delivery --hash-resources --manifest handoff.json
+python -m pyhandoff verify handoff.json --venv .venv
+~~~
 
 ### Example report
 
@@ -26,7 +33,7 @@ This app imports a Windows-only module on line 1, references a missing image on 
 Install the release in a virtual environment, then scan your project.
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.1/pyhandoff-0.5.1-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.6.0/pyhandoff-0.6.0-py3-none-any.whl
 pyhandoff check . --verbose
 ```
 

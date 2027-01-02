@@ -33,7 +33,7 @@ class ConsoleTests(TestCase):
             self.assertIn(b"PyHandoff >", subprocess.check_output(check + ["--browse"], input=b"", env=env, timeout=30))
 
     def test_force_truecolor(self):
-        with patch.dict(os.environ, {"PYHANDOFF_FORCE_COLOR": "1", "NO_COLOR": "1"}):
+        with patch("os.environ", {**os.environ, "PYHANDOFF_FORCE_COLOR": "1", "NO_COLOR": "1"}):
             console = create_console()
             self.assertTrue(console.is_terminal)
             self.assertEqual(console.color_system, "truecolor")
@@ -43,7 +43,7 @@ class ConsoleTests(TestCase):
             self.assertIn("38;2;255;159;67", captured.get())
 
     def test_auto_respects_no_color(self):
-        with patch.dict(os.environ, {"PYHANDOFF_FORCE_COLOR": "0", "NO_COLOR": "1"}):
+        with patch("os.environ", {**os.environ, "PYHANDOFF_FORCE_COLOR": "0", "NO_COLOR": "1"}):
             self.assertTrue(create_console().no_color)
 
     def test_pycharm_captured_output(self):

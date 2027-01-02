@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0 · Verify](https://github.com/Jasonnbe/PyHandoff/releases/tag/v0.6.0)
+
+- Add offline recipient validation for Python, installed distributions, version markers, Requires-Python metadata, environment keys, programs, platform risks and readable files.
+- Add optional delivery checks for Git state, submodules, LFS pointers, empty files, broken links, configuration syntax, dependency sources and incompatible constraints.
+- Include runtime requirements, optional groups and source inventories in handoff JSON. Accept explicit assets and optional SHA-256 checksums.
+- Separate optional extras from core dependencies and support selected groups, auxiliary inputs, verification JSON and strict exit codes.
+- Compare staged changes with HEAD even when a different virtual clone revision is selected.
+
 ## [0.5.1 · Runtime Checks](https://github.com/Jasonnbe/PyHandoff/releases/tag/v0.5.1)
 
 Thanks to [@XOX-zip](https://github.com/XOX-zip) for contributing [PR #1](https://github.com/jasonnbe/PyHandoff/pull/1).

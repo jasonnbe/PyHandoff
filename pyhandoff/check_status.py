@@ -95,6 +95,25 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
     for rule in ("PH403", "PH501", "PH507"):
         targets[rule] = ("commands", metrics.get("commands", 0))
 
+    if "audit" in git:
+        snapshot = git["audit"]
+        for rule in ("PH303", "PH305", "PH306", "PH307"):
+            if git["error"]:
+                skipped[rule] = git["error"]
+            elif rule == "PH306" and "ahead" not in snapshot:
+                skipped[rule] = "NO_UPSTREAM"
+            elif rule in {"PH305", "PH307"} and snapshot["error"]:
+                skipped[rule] = snapshot["error"]
+            targets[rule] = ("projects", 1)
+        for rule in ("PH010", "PH011", "PH014"):
+            targets[rule] = ("resources", len(resources))
+        for rule in ("PH104", "PH107", "PH108"):
+            targets[rule] = ("files", len(deps["files"]))
+            if not deps["complete"]:
+                gap((rule,), "DEPENDENCY_DECLARATION")
+        targets["PH106"] = ("projects", 1)
+        targets["PH207"] = ("projects", 1)
+        targets["PH007"] = ("resources", runtime_paths)
     checks = []
     for rule, title in names.items():
         severity = "ERROR" if counts[rule]["error"] else "WARN" if counts[rule]["warning"] else None
