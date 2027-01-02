@@ -115,7 +115,7 @@ class ExtendedTests(TestCase):
         self.assertEqual({issue["line"] for issue in by_rule["PH504"]}, {15})
         self.assertEqual(
             [issue["detail"] for issue in by_rule["PH505"]],
-            ["torch.cuda.is_available", "torch.device(cuda)"],
+            ["torch.device(cuda)"],
         )
         self.assertEqual({issue["line"] for issue in by_rule["PH506"]}, {17, 18})
         self.assertIn("score", report["summary"])
@@ -142,3 +142,39 @@ class ExtendedTests(TestCase):
         self.assertEqual(location["artifactLocation"]["uri"], "app.py")
         self.assertEqual(location["region"]["startLine"], 2)
         self.assertEqual(data["runs"][0]["properties"]["score"], report["summary"]["score"])
+
+    def test_service_secrets_stay_out_of_exports(self):
+        self.write("db #1.py", """
+            import sqlite3, psycopg, requests
+            sqlite3.connect("file:demo.db?key=private-sample", uri=True)
+            psycopg.connect("host=db;password=private-sample user=admin")
+            psycopg.connect(host="db", port="private-sample")
+            requests.get("https://user:private-sample@example.org/x?secret=private-sample")
+            requests.post(dynamic, data="https://private-sample.example.org")
+        """)
+        sarif = self.root / "results.sarif"
+        manifest = self.root / "delivery.json"
+        report = self.scan("--sarif", str(sarif), "--manifest", str(manifest))
+        self.assertEqual(report["counts"]["PH502"], 1)
+        self.assertEqual(report["counts"]["PH503"], 3)
+        for output in (json.dumps(report), sarif.read_text(encoding="utf8"), manifest.read_text(encoding="utf8")):
+            self.assertNotIn("private-sample", output)
+        self.assertIn("db%20%231.py", sarif.read_text(encoding="utf8"))
+
+    def test_hardware_probe_and_explicit_device(self):
+        self.write("app.py", """
+            import torch
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            torch.zeros(2, device="cuda:0")
+            try:
+                import cupy
+            except ImportError:
+                pass
+        """)
+        self.assertEqual([i["line"] for i in self.scan()["issues"] if i["rule"] == "PH505"], [3])
+
+    def test_unreadable_template_is_not_a_clean_secret_scan(self):
+        self.write("app.py", "pass")
+        (self.root / ".env.example").write_bytes(b"\xff")
+        check = next(c for c in self.scan()["checks"] if c["rule"] == "PH204")
+        self.assertEqual(check["coverage"], "PARTIAL")

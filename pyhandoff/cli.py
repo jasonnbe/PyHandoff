@@ -294,7 +294,7 @@ def main():
         title = tr(RULE_NAMES[rule])
         advice = ADVICE[rule][int(args.lang == "zh")]
         if args.json:
-            print(json.dumps(dict(schema_version=1, rule=rule, title=title, advice=advice), ensure_ascii=False))
+            print(json.dumps(dict(schema_version=1, rule=rule, title=title, advice=advice)))
         else:
             console.print(f"{rule}  {title}\n{advice}")
         return 0
@@ -311,7 +311,7 @@ def main():
             for rule, title in RULE_NAMES.items()
         ]
         if args.json:
-            print(json.dumps(dict(schema_version=1, rules=items), ensure_ascii=False))
+            print(json.dumps(dict(schema_version=1, rules=items)))
         else:
             for item in items:
                 console.print(f'{item["rule"]}  {item["title"]}\n{item["advice"]}\n')

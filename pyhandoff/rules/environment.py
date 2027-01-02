@@ -207,7 +207,7 @@ def find_template_secrets(file_path):
                 ):
                     findings.append((key, number))
     except (OSError, UnicodeError):
-        return []
+        return None
     return findings
 
 
@@ -334,7 +334,11 @@ def check_environment(project_path, variables, single_file=False, roles=None):
         if not complete:
             report["complete"] = False
 
-        for key, number in find_template_secrets(template):
+        secrets = find_template_secrets(template)
+        if secrets is None:
+            report["unreadable_templates"] = report.get("unreadable_templates", 0) + 1
+            continue
+        for key, number in secrets:
             report["issues"].append({
                 "rule": "PH204",
                 "file": Path(template.name),

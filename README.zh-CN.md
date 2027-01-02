@@ -2,7 +2,7 @@
 
 **交付 Python 项目前，先查出换台电脑后可能出错的地方。**
 
-[English](README.md) · Python 3.10 及以上 · [下载 v0.5.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.0)
+[English](README.md) · Python 3.10 及以上 · [下载 v0.5.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.1)
 
 项目在 Windows 上运行正常，部署到 Linux 服务器还缺什么？在项目目录里运行下面的命令，无需执行项目代码。
 
@@ -26,11 +26,20 @@ app.py
 在虚拟环境中安装发行版，然后检查当前项目。
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.0/pyhandoff-0.5.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.1/pyhandoff-0.5.1-py3-none-any.whl
 pyhandoff check . -v --lang zh
 ```
 
 从本地源码安装时，在 PyHandoff 源码目录运行 `python -m pip install .`。直接运行 `pyhandoff` 可交互输入路径。Git 检查会调用本机的 Git。
+
+## 0.5.1 · 运行环境检查
+
+感谢 [@XOX-zip](https://github.com/XOX-zip) 的 [PR #1](https://github.com/jasonnbe/PyHandoff/pull/1)，带来了 7 条新规则、规则目录、SARIF 导出和健康评分。
+
+- 用 pyhandoff rules --lang zh 查看规则与建议。用 pyhandoff check . --sarif handoff.sarif 导出 SARIF 2.1.0。
+- PH505 检查显式硬件使用。单独探测 CUDA 可用性不会触发告警。显式使用 GPU 时，请确认是否有 CPU 回退路径。
+- 评分从 100 分起，每个错误扣 25 分、警告扣 5 分、部分检查扣 2 分、跳过检查扣 3 分。存在动态执行代码再扣 5 分，最低 0 分。分数用于安排复核顺序，不能保证项目能够运行。
+- PH204 只显示疑似敏感配置的变量名。公开报告前仍需检查路径、主机名和其他诊断信息。
 
 ## 项目交付清单 · 0.5.0
 

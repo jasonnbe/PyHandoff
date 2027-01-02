@@ -2,7 +2,7 @@
 
 **Find out what could break on someone else’s machine before you share your Python project.**
 
-[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.5.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.0)
+[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.5.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.1)
 
 Your app runs on Windows. Will it run on a Linux server? From your project directory, check the target system without running your code.
 
@@ -26,11 +26,20 @@ This app imports a Windows-only module on line 1, references a missing image on 
 Install the release in a virtual environment, then scan your project.
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.0/pyhandoff-0.5.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.1/pyhandoff-0.5.1-py3-none-any.whl
 pyhandoff check . --verbose
 ```
 
 For a local checkout, run `python -m pip install .` from the PyHandoff source directory. Run `pyhandoff` without arguments for an interactive path prompt. Git checks use the local Git executable when available.
+
+## 0.5.1 · Runtime Checks
+
+Thanks to [@XOX-zip](https://github.com/XOX-zip) for [PR #1](https://github.com/jasonnbe/PyHandoff/pull/1), introducing seven rules, the rules catalog, SARIF export and health scoring.
+
+- Run pyhandoff rules to browse advice or pyhandoff check . --sarif handoff.sarif to export SARIF 2.1.0.
+- PH505 flags explicit hardware use. A CUDA availability probe alone does not trigger a warning. Check whether flagged code has a CPU fallback.
+- Scores start at 100. Deduct 25 per error, 5 per warning, 2 per partial check and 3 per skipped check. Runtime code execution costs another 5 points once. The minimum is 0. Use scores for triage only.
+- PH204 shows the variable name for suspected secrets. Review paths, hostnames and other diagnostic details before publishing reports.
 
 ## Project delivery · 0.5.0
 

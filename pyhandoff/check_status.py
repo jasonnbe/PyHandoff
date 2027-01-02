@@ -87,6 +87,7 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
     targets["PH201"] = ("variables", len(required) if env["templates"] else 0)
     targets["PH202"] = ("variables", len(required))
     targets["PH204"] = ("templates", len(env["templates"]))
+    gap(("PH204",), "ENV_TEMPLATE", env.get("unreadable_templates", 0))
     if not env["complete"]:
         gap(("PH201",), "ENV_TEMPLATE", len(required - env["declared"]))
     gap(("PH201" if env["templates"] else "PH202",), "UNKNOWN_KEY", metrics.get("unknown_keys", 0))

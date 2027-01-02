@@ -112,6 +112,8 @@
       "type": "object",
       "required": ["warnings", "errors", "incomplete"],
       "properties": {
+        "score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "grade": {"enum": ["A", "B", "C", "D", "F"]},
         "warnings": {"type": "integer", "minimum": 0},
         "errors": {"type": "integer", "minimum": 0},
         "incomplete": {"type": "boolean"}

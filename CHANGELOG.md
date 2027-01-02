@@ -2,12 +2,15 @@
 
 ## [0.5.1 · Runtime Checks](https://github.com/Jasonnbe/PyHandoff/releases/tag/v0.5.1)
 
+Thanks to [@XOX-zip](https://github.com/XOX-zip) for contributing [PR #1](https://github.com/jasonnbe/PyHandoff/pull/1).
+
 - Add PH005 for home directory dependencies, PH204 for possible secret values in environment templates, and PH502 to PH506 for network endpoints, database services, system fonts, GPU access and locale assumptions.
 - Add `pyhandoff rules` to list rules and advice without scanning, and `--sarif PATH` to export SARIF 2.1.0 reports.
 - Add a health `score` and `grade` to report summaries and terminal and browser overviews.
 - Fix Windows path separator handling in pathlib name, stem, suffix, basename and dirname resolution.
 - Resolve encoding variables in encoding checks, reject empty encoding values, and harden version bounds, ignore-file reading, progress indicators and manifest labels.
 - Keep FileNotFoundError guards scoped to try bodies and matching handlers.
+- Limit endpoint details in reports, distinguish hardware probes from explicit device use and encode SARIF file URIs.
 
 ## [0.5.0 · Project Delivery](https://github.com/Jasonnbe/PyHandoff/releases/tag/v0.5.0)
 

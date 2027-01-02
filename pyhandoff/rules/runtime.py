@@ -1,6 +1,7 @@
 import ast
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
+from ipaddress import IPv6Address
 
 from ..core.readers import READERS
 from .paths import PATH_FUNCTIONS
@@ -44,12 +45,25 @@ LOCALE_DIRECTIVES = re.compile(r"%(?:[aAbBcpxXZ%])")
 SECRET_DSN_HOST = re.compile(r"(?:^|\s)host\s*=\s*([^\s]+)", re.I)
 
 
+def _host(text):
+    if not text:
+        return None
+    if re.fullmatch(r"[\w.-]+", text):
+        return text
+    if ":" in text and "%" not in text:
+        try:
+            return f"[{IPv6Address(text)}]"
+        except ValueError:
+            pass
+    return None
+
+
 def _url_detail(text):
     if "://" not in text:
         return None
     try:
         parts = urlsplit(text)
-        host = parts.hostname
+        host = _host(parts.hostname)
         if not parts.scheme or not host:
             return None
         port = parts.port
@@ -58,8 +72,6 @@ def _url_detail(text):
     scheme = parts.scheme.split("+", 1)[0].lower()
     if not scheme:
         return None
-    if ":" in host:
-        host = f"[{host}]"
     return f"{scheme}://{host}" + (f":{port}" if port else "")
 
 
@@ -84,79 +96,54 @@ def _resolved_scalar(node, resolver):
     return None
 
 
-def _call_values(node, resolver):
-    for arg in node.args:
-        text = _resolved(arg, resolver)
-        if text:
-            yield text
-        if isinstance(arg, ast.Tuple) and arg.elts:
-            first = _resolved(arg.elts[0], resolver)
-            if first:
-                second = _resolved_scalar(arg.elts[1], resolver) if len(arg.elts) > 1 else None
-                yield f"{first}:{second}" if second else first
-    for keyword in node.keywords:
-        text = _resolved(keyword.value, resolver)
-        if text:
-            yield text
-
-
 def _network_detail(node, function, resolver):
-    if function.startswith(NETWORK_PREFIXES) or function in NETWORK_EXACT:
-        pass
-    elif isinstance(node.func, ast.Attribute) and node.func.attr in {"connect", "connect_ex"}:
-        receiver = node.func.value
-        if isinstance(receiver, ast.Call) and resolver.function_name(receiver) == "socket.socket":
-            pass
-        else:
-            return None
-    else:
+    socket_call = (isinstance(node.func, ast.Attribute) and node.func.attr in {"connect", "connect_ex"}
+                   and isinstance(node.func.value, ast.Call)
+                   and resolver.function_name(node.func.value) == "socket.socket")
+    if not (function.startswith(NETWORK_PREFIXES) or function in NETWORK_EXACT or socket_call):
         return None
-    candidates = list(_call_values(node, resolver))
-    for text in candidates:
-        detail = _url_detail(text)
-        if detail:
-            return detail
-    if function in {"socket.create_connection", "http.client.HTTPConnection", "http.client.HTTPSConnection"} or (
-        isinstance(node.func, ast.Attribute) and node.func.attr in {"connect", "connect_ex"}
-    ):
-        for text in candidates:
-            if "://" in text:
-                continue
-            if text:
-                return text if re.fullmatch(r"[^\s:@/\\]+(?::\d{1,5})?", text) else None
+    # Never scan arbitrary kwargs such as passwords or request bodies for addresses.
+    index = 1 if function.endswith(".request") else 0
+    arg = _keyword(node, "url", "base_url", "host", "address", "uri", "fullurl")
+    if arg is None and len(node.args) > index:
+        arg = node.args[index]
+    if isinstance(arg, ast.Tuple) and arg.elts:
+        host = _host(_resolved(arg.elts[0], resolver))
+        port = _resolved_scalar(arg.elts[1], resolver) if len(arg.elts) > 1 else None
+        if host:
+            return f"{host}:{port}" if port and port.isdecimal() else host
+    text = _resolved(arg, resolver)
+    if not text:
+        return None
+    if "://" in text:
+        return _url_detail(text)
+    if function in NETWORK_EXACT and not function.startswith("urllib."):
+        return text if re.fullmatch(r"[\w.-]+(?::\d{1,5})?", text) else None
     return None
 
 
 def _database_detail(node, function, resolver):
     if function not in DB_FUNCTIONS:
         return None
+    arg = node.args[0] if node.args else _keyword(node, "dsn", "url", "conninfo", "database")
+    text = _resolved(arg, resolver) or ""
     target = None
-    for text in _call_values(node, resolver):
-        if "://" in text:
-            detail = _url_detail(text)
-            if detail:
-                target = detail
-                break
-        if "=" in text and " " in text:
-            match = SECRET_DSN_HOST.search(text)
-            if match:
-                target = match.group(1)
-                break
-        if function.startswith(("sqlite3.", "aiosqlite.", "duckdb.")):
-            if text.startswith((":memory:", "file::memory:")):
-                return None
-            target = text
-            break
-    host = _keyword(node, "host", "hostname", "server")
-    if host is not None:
-        host_text = _resolved(host, resolver)
-        if host_text:
-            port = _keyword(node, "port")
-            port_text = _resolved_scalar(port, resolver) if port is not None else None
-            target = f"{host_text}:{port_text}" if port_text else host_text
-    if target:
-        return f"{function} ({target})"
-    return function
+    if function.startswith(("sqlite3.", "aiosqlite.", "duckdb.")):
+        path, _, query = text.partition("?")
+        if path in {":memory:", "file::memory:"} or (path.startswith("file:") and
+                "memory" in parse_qs(query).get("mode", [])):
+            return None
+        if path and not any(marker in path for marker in ("=", ";", "@", "://", "#")):
+            target = path
+    elif "://" in text:
+        target = _url_detail(text)
+    elif match := SECRET_DSN_HOST.search(text):
+        target = _host(match.group(1))
+    host = _host(_resolved(_keyword(node, "host", "hostname", "server"), resolver))
+    if host:
+        port = _resolved_scalar(_keyword(node, "port"), resolver)
+        target = f"{host}:{port}" if port and port.isdecimal() else host
+    return f"{function} ({target})" if target else function
 
 
 def _font_detail(node, function, resolver):
@@ -196,57 +183,56 @@ def _hardware_detail(node, resolver):
     if not isinstance(node, ast.Call):
         return None
     name = resolver.function_name(node)
-    if name in {"torch.device", "tensorflow.device", "tf.device"} or name.endswith(".device"):
+    if name in {"torch.device", "tensorflow.device", "tf.device"}:
         for arg in node.args:
             text = _resolved(arg, resolver)
             if text and any(token in text.lower() for token in ("cuda", "mps", "xpu", "gpu")):
                 return f"{name}({text})"
+    if name in {"torch.cuda.is_available", "torch.backends.mps.is_available", "torch.xpu.is_available",
+                "tensorflow.test.is_gpu_available", "tensorflow.config.list_physical_devices",
+                "tensorflow.config.experimental.list_physical_devices", "onnxruntime.get_available_providers"}:
+        return None
     if name.startswith(HARDWARE_PREFIXES):
         return name
-    for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
-        for child in ast.walk(argument):
-            if isinstance(child, ast.Attribute):
-                qualified = resolver.names.get(child, "")
-                if qualified.startswith(HARDWARE_PREFIXES):
-                    return qualified
+    device = _resolved(_keyword(node, "device"), resolver)
+    if device and name.startswith("torch.") and re.fullmatch(r"(cuda|mps|xpu)(:\d+)?", device):
+        return f"{name}(device={device})"
     return None
 
 
 def inspect_runtime(tree, file_path, resolver, reach=None):
     issues = []
     seen = set()
-    nodes = list(reach.nodes) if reach else list(ast.walk(tree))
+    nodes = reach.nodes if reach else ast.walk(tree)
     for node in nodes:
         if reach and not reach.reachable(node):
             continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if (reach and reach.nodes[node].optional) or (isinstance(node, ast.ImportFrom) and node.level):
+                continue
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
             else:
                 modules = [node.module] if node.module else []
             for module in modules:
                 root = module.partition(".")[0]
-                if root in HARDWARE_MODULES:
+                if root in HARDWARE_MODULES and not (reach and root in reach.local_modules):
                     key = ("PH505", node.lineno)
                     if key not in seen:
                         seen.add(key)
                         issues.append(dict(rule="PH505", file=file_path, line=node.lineno, detail=root))
             continue
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            value = node.value
-            if value is not None and not any(isinstance(child, ast.Call) for child in ast.walk(value)):
-                for child in ast.walk(value):
-                    if isinstance(child, (ast.Attribute, ast.Name)):
-                        name = resolver.names.get(child, "")
-                        if name.startswith(HARDWARE_PREFIXES):
-                            key = ("PH505", node.lineno)
-                            if key not in seen:
-                                seen.add(key)
-                                issues.append(dict(rule="PH505", file=file_path, line=node.lineno, detail=name))
+            name = resolver.names.get(node.value, "")
+            if name == "torch.version.cuda" and ("PH505", node.lineno) not in seen:
+                seen.add(("PH505", node.lineno))
+                issues.append(dict(rule="PH505", file=file_path, line=node.lineno, detail=name))
             continue
         if not isinstance(node, ast.Call):
             continue
         function = resolver.function_name(node)
+        if reach and function.partition(".")[0] in reach.local_modules:
+            continue
         detail = None
         if function in HOME_FUNCTIONS or (
             isinstance(node.func, ast.Attribute) and node.func.attr == "expanduser"
@@ -255,7 +241,7 @@ def inspect_runtime(tree, file_path, resolver, reach=None):
         elif function in PATH_CALLS or (
             isinstance(node.func, ast.Attribute) and node.func.attr in {"read_text", "read_bytes", "open", "iterdir"}
         ):
-            values = [*node.args, *(keyword.value for keyword in node.keywords)]
+            values = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in {"path", "file", "filename", "fp"}]
             for argument in values:
                 text = _resolved(argument, resolver)
                 if text and text.startswith(("~", "$HOME", "%USERPROFILE%")):

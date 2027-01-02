@@ -2,6 +2,7 @@
 
 import json
 from pathlib import PurePath
+from urllib.parse import quote
 
 from .config import VERSION
 
@@ -100,7 +101,7 @@ def sarif_report(results, workspace):
             if uri:
                 finding["locations"] = [{
                     "physicalLocation": {
-                        "artifactLocation": {"uri": uri},
+                        "artifactLocation": {"uri": quote(uri, safe="/")},
                         "region": {"startLine": max(1, issue.get("line") or 1)},
                     }
                 }]
@@ -118,4 +119,4 @@ def sarif_report(results, workspace):
             },
         }],
     }
-    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    return json.dumps(data, indent=2) + "\n"
