@@ -228,7 +228,8 @@ def version_fields(report):
         item = info["evidence"]
         yield "Syntax requires", f'>={info["syntax_minimum"]}  {item["feature"]}  {item["file"]}:L{item["line"]}'
     if info["incomplete"]:
-        yield "Python analysis", tr("Incomplete version evidence") + " " + ", ".join(info["invalid"])
+        invalid = ", ".join(str(item) for item in info["invalid"] if item)
+        yield "Python analysis", (tr("Incomplete version evidence") + (" " + invalid if invalid else "")).rstrip()
 
 
 def print_overview(report, verbose=False, tree=None):
@@ -746,7 +747,7 @@ def diagnostic_messages(report, verbose=False):
         location = f'{item["file"]}:L{item["line"]}'
         if "cell" in item:
             location = f'{item["file"]} #{item["cell"]}:L{item["cell_line"]}'
-        label = tr(labels[item["reason"]])
+        label = tr(labels.get(item["reason"], item["reason"]))
         if "definition" in item:
             location += f' → {item["definition"]}:L{item["definition_line"]}'
         options = ", ".join(
@@ -909,6 +910,12 @@ def print_summary(report, elapsed):
     table.add_row(
         Text(tr("Status"), style="normal"),
         Text(tr(status), style=status_style),
+        ""
+    )
+
+    table.add_row(
+        Text(tr("Score"), style="normal"),
+        Text(f'{summary.get("score", 100)}/100  {summary.get("grade", "A")}', style="info"),
         ""
     )
 

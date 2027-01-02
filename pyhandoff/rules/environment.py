@@ -1,5 +1,6 @@
 import ast
 import re
+from pathlib import Path
 from .dependencies import dependency_scope
 
 from ..core.resolver import Resolver
@@ -58,6 +59,18 @@ SYSTEM_ENV_VARIABLES = {
 
 ENV_KEY_PATTERN = re.compile(
     r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*="
+)
+
+SECRET_KEY_PATTERN = re.compile(
+    r"(?i)(password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential)"
+)
+SECRET_VALUE_PREFIX = re.compile(
+    r"^(?:sk-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN )"
+)
+PLACEHOLDER_VALUE = re.compile(
+    r"(?i)^(?:<.*>|\$\{?[^}]*\}?|%[^%]+%|\{[^}]*\}|change[-_ ]?me|your[-_ ].*"
+    r"|example.*|sample.*|placeholder|dummy|test.*|none|null|todo|xxx+|\*+|\.{3,}|-+|_+)$"
 )
 
 
@@ -169,6 +182,34 @@ def find_environment_templates(project_path):
 # ============================================================
 # Parse environment template keys
 # ============================================================
+
+def find_template_secrets(file_path):
+    findings = []
+    try:
+        with file_path.open("r", encoding="utf-8-sig") as stream:
+            for number, raw in enumerate(stream, 1):
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                match = ENV_KEY_PATTERN.match(line)
+                if not match:
+                    continue
+                key = match.group(1)
+                value = line[match.end():].strip()
+                if " #" in value:
+                    value = value.split(" #", 1)[0].strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                    value = value[1:-1].strip()
+                if not value or PLACEHOLDER_VALUE.match(value):
+                    continue
+                if SECRET_VALUE_PREFIX.match(value) or (
+                    SECRET_KEY_PATTERN.search(key) and len(value) >= 16 and not any(c.isspace() for c in value)
+                ):
+                    findings.append((key, number))
+    except (OSError, UnicodeError):
+        return []
+    return findings
+
 
 def parse_environment_template(file_path):
 
@@ -285,6 +326,24 @@ def check_environment(project_path, variables, single_file=False, roles=None):
         "complete": True,
     }
 
+    for template in templates:
+
+        declared, complete = parse_environment_template(template)
+        report["declared"].update(declared)
+
+        if not complete:
+            report["complete"] = False
+
+        for key, number in find_template_secrets(template):
+            report["issues"].append({
+                "rule": "PH204",
+                "file": Path(template.name),
+                "line": number,
+                "detail": key,
+                "severity": "warning",
+                "references": [],
+            })
+
     # No environment variables detected
     if not grouped:
         return report
@@ -315,18 +374,6 @@ def check_environment(project_path, variables, single_file=False, roles=None):
             })
 
         return report
-
-    # Load environment template variable names
-    for template in templates:
-
-        declared, complete = parse_environment_template(
-            template
-        )
-
-        report["declared"].update(declared)
-
-        if not complete:
-            report["complete"] = False
 
     # PH201 - Undocumented variable
     for name, item in sorted(candidates.items()):

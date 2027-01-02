@@ -96,9 +96,11 @@ JSON 的 target 表示所选系统。平台规则的 platforms 表示可能受�
 pyhandoff check . -q --lang zh
 pyhandoff check . --json
 pyhandoff check . --output handoff.json --lang zh
+pyhandoff check . --sarif handoff.sarif --lang zh
+pyhandoff rules --json --lang zh
 ```
 
-`-q` 摘要、`-v` 详情和 `--json` 纯 JSON 输出三选一。可附加 `--output 路径` 将报告写入新的 UTF-8 JSON 文件。已有文件不会被覆盖。
+`-q` 摘要、`-v` 详情和 `--json` 纯 JSON 输出三选一。可附加 `--output 路径` 将报告写入新的 UTF-8 JSON 文件，或用 `--sarif 路径` 新建 SARIF 2.1.0 报告以接入代码扫描平台。已有文件不会被覆盖。`pyhandoff rules` 无需扫描即可列出全部规则和建议。JSON 摘要新增 `score` 与 `grade` 健康评分，便于快速判断交付质量。
 
 JSON 格式第 1 版包含工具版本、项目名、文件、依赖、资源、检查结果、问题、计数、诊断和摘要。规则编号及状态码不随语言变化。分享报告前请检查路径、环境变量名及诊断信息。
 
@@ -185,14 +187,17 @@ Smart Tree 为每个目录汇总子目录中的错误和警告。同一条问题
 | 规则 | 检查内容 |
 | --- | --- |
 | PH001 / PH003 / PH004 | 硬编码绝对路径、工作目录依赖、缺失资源 |
+| PH005 | 通过 Path.home、expanduser 或 ~ 路径依赖用户主目录 |
 | PH006 | 缺失输入目录，或把普通文件当成目录读取 |
 | PH101 / PH103 | requirements.txt 或 project.dependencies 中未声明的依赖、缺少依赖文件 |
-| PH201 / PH202 | 未记录的环境变量、缺少 .env.example、.env.sample 或 .env.template 模板 |
+| PH201 / PH202 / PH204 | 未记录的环境变量、缺少环境模板、模板中可能包含真实密钥 |
 | PH301 / PH302 | Git 未跟踪或忽略的资源 |
 | PH401 / PH402 | Windows 或 Unix 专属模块 |
 | PH403 / PH405 / PH407 | 平台特定命令、可执行文件和系统调用 |
 | PH404 / PH406 / PH507 | 隐式文本编码、Windows 不兼容文件名、外部程序绝对路径 |
 | PH501 | 按程序名汇总的外部依赖，如 ffmpeg 和 git |
+| PH502 / PH503 | 硬编码网络地址、数据库或本地服务依赖 |
+| PH504 / PH505 / PH506 | 系统字体、GPU 或硬件访问、区域设置与时区假设 |
 
 解析器支持简单赋值和跨文件常量、导入别名、字符串拼接、简单 f-string、os.path.join 和基于 `__file__` 的 pathlib 表达式。
 

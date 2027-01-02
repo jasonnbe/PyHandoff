@@ -73,6 +73,9 @@ def inventory(report, verify=False):
                    for c in item["candidates"]]
         pending.append(dict(file=item["file"], line=item["line"], function=item["function"],
                             reason=item["reason"], candidates=choices))
+    runtime_rules = {"PH005", "PH204", "PH502", "PH503", "PH504", "PH505", "PH506"}
+    runtime_risks = [dict(rule=i["rule"], file=i["file"], line=i["line"], detail=i["detail"])
+                     for i in report["issues"] if i["rule"] in runtime_rules]
     return dict(project=report["project_name"], root=report["project_root"], marker=report["root_marker"],
                 type=report["project_type"], target=report["target"], sources=len(roles),
                 entries=report["entry_points"], python=report["python_version"], declarations=files,
@@ -83,7 +86,8 @@ def inventory(report, verify=False):
                 git=delivery_snapshot(root, report["git"], inputs), unresolved=pending, counts=report["counts"],
                 ignored=report["ignored_rules"], incomplete=[c["rule"] for c in report["checks"] if c["incomplete"]],
                 platform_risks=[dict(rule=i["rule"], file=i["file"], line=i["line"], platforms=i["platforms"])
-                                for i in report["issues"] if i["rule"].startswith("PH4") and "platforms" in i])
+                                for i in report["issues"] if i["rule"].startswith("PH4") and "platforms" in i],
+                runtime_risks=runtime_risks)
 
 
 def code(text):
@@ -100,11 +104,19 @@ def markdown(projects, zh):
               "UNKNOWN": "需确认", "DECLARED": "已有声明", "UNDECLARED": "未声明", "NO_FILE": "缺少声明文件",
               "EXTERNAL_PATH": "由外部提供", "FOUND": "已找到", "MISSING": "缺失", "DIRECTORY": "目录存在",
               "UNVERIFIED": "未验证", "GENERATED": "运行时生成", "CWD_RISK": "依赖工作目录",
+              "CASE_MISMATCH": "大小写不符",
               "REPOSITORY_UNAVAILABLE": "未找到 Git 工作区", "NO_READABLE_COMMIT": "无可读提交",
-              "machine_learning": "机器学习", "library": "Python 库", "script": "脚本", "game": "游戏"}
+              "GIT_NOT_INSTALLED": "未安装 Git", "GIT_COMMAND_FAILED": "Git 命令失败",
+              "machine_learning": "机器学习", "library": "Python 库", "script": "脚本", "game": "游戏",
+              "web": "Web 应用", "cli": "命令行程序", "notebook": "笔记本", "notebooks": "笔记本"}
 
     def label(value):
         return code(labels.get(value, value) if zh else value)
+
+    def resource_label(value):
+        if zh and value == "OPTIONAL":
+            return code("缺失已处理")
+        return label(value)
 
     def scopes(row):
         return ", ".join(label(scope) for scope in row["scopes"])
@@ -170,8 +182,11 @@ def markdown(projects, zh):
         section("External tools to verify", "需核实的外部程序",
                 [code(d["name"]) + " · " + scopes(d) + " · " + code(", ".join(d["platforms"]))
                  for d in p["programs"]])
+        section("Runtime assumptions to review", "运行前复核的环境假设",
+                [code(f'{d["file"]}:{d["line"]}') + " · " + code(d["rule"]) + " · " + code(d["detail"])
+                 for d in p["runtime_risks"]])
         section("Files and directories", "文件与目录",
-                [code(d["path"]) + " · " + label(d["status"]) + " · " + label(d["scope"]) for d in p["resources"]])
+                [code(d["path"]) + " · " + resource_label(d["status"]) + " · " + label(d["scope"]) for d in p["resources"]])
         section("Absolute or external paths · sender only", "绝对路径或项目外路径 · 仅代表发送方",
                 [code(path) + " · " + label(state) for path, state in p["external_paths"].items()])
         delivery = [code(git["commit"] or unknown)]

@@ -96,6 +96,8 @@ def bounds(specs, syntax):
             ceilings.append((version, op != "<", token))
         if token.endswith(".*") or op == "~=":
             prefix = parts[:-1] if op == "~=" else parts
+            if not prefix:
+                raise ValueError
             next_prefix = (*prefix[:-1], prefix[-1] + 1)
             end = next_prefix + (0,) * (3 - len(prefix))
             if op != "!=":

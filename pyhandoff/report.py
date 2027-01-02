@@ -23,6 +23,7 @@ RULE_NAMES = {
     "PH001": "Absolute paths",
     "PH003": "Working directory",
     "PH004": "Missing resources",
+    "PH005": "Home directory dependency",
     "PH006": "Missing input directory",
     "PH008": "Resources outside project",
     "PH009": "Filename case mismatch",
@@ -31,6 +32,7 @@ RULE_NAMES = {
     "PH109": "Standard library name collision",
     "PH201": "Undocumented environment variables",
     "PH202": "Missing environment template",
+    "PH204": "Secrets in environment template",
     "PH205": "Tracked environment files",
     "PH301": "Git untracked resources",
     "PH302": "Git ignored resources",
@@ -38,6 +40,11 @@ RULE_NAMES = {
     "PH312": "Resources missing from commit",
     **PLATFORM_RULES,
     "PH501": "External programs",
+    "PH502": "Hardcoded network endpoints",
+    "PH503": "Database or service dependencies",
+    "PH504": "System font dependencies",
+    "PH505": "GPU or hardware dependencies",
+    "PH506": "Locale or timezone dependencies",
     "PH507": "Absolute program paths",
 }
 
@@ -305,6 +312,8 @@ def build_report(
     partial = sum(check["coverage"] == "PARTIAL" for check in checks)
     runtime_calls = sum(item["reason"] == "RUNTIME_CODE" for item in dynamic)
     incomplete = bool(partial or skipped or runtime_calls or error_count)
+    score = max(0, min(100, 100 - 25 * error_count - 5 * warnings - 2 * partial - 3 * skipped - (5 if runtime_calls else 0)))
+    grade = "A" if score >= 90 else "B" if score >= 75 else "C" if score >= 60 else "D" if score >= 40 else "F"
 
     # ========================================================
     # Final status
@@ -361,6 +370,8 @@ def build_report(
             "skipped": skipped,
             "incomplete": incomplete,
             "status": status,
+            "score": score,
+            "grade": grade,
         },
     }
 

@@ -351,7 +351,7 @@ class Resolver(SourceVisitor):
         elif isinstance(node, ast.Attribute) and node.attr in {"name", "stem", "suffix"}:
             base = self.resolve(node.value)
             if base and base.kind == "path":
-                return Value(getattr(PurePosixPath(base.text.replace("\\\\", "/")), node.attr), origins=base.origins)
+                return Value(getattr(PurePosixPath(base.text.replace("\\", "/")), node.attr), origins=base.origins)
         elif isinstance(node, ast.Attribute) and node.attr == "parent":
             base = self.resolve(node.value)
             if base and base.kind == "path":
@@ -504,7 +504,7 @@ class Resolver(SourceVisitor):
         if len(parts) == 1:
             base = parts[0]
             if name in {"os.path.basename", "os.path.normpath"} and base.kind != "number":
-                syntax = ntpath if "\\\\" in base.text else posixpath
+                syntax = ntpath if "\\" in base.text else posixpath
                 if name == "os.path.basename":
                     return Value(syntax.basename(base.text), origins=base.origins)
                 return replace(base, kind="str", text=syntax.normpath(base.text))
@@ -522,7 +522,7 @@ class Resolver(SourceVisitor):
                     if arg.kind != "str" or arg.anchored:
                         return None
                     try:
-                        path = PurePosixPath(base.text.replace("\\\\", "/"))
+                        path = PurePosixPath(base.text.replace("\\", "/"))
                         changed = getattr(path, node.func.attr)(arg.text)
                     except ValueError:
                         return None

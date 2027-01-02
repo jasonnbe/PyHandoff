@@ -67,7 +67,7 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
 
     targets["PH205"] = ("files", git["tracked_count"] if not git["error"] else 0)
     targets["PH311"] = ("files", git.get("source_count", files) if not git["error"] else 0)
-    if git["error"] and git["error"] != "REPOSITORY_UNAVAILABLE":
+    if git["error"] and git["error"] not in {"REPOSITORY_UNAVAILABLE", "GIT_NOT_INSTALLED"}:
         skipped["PH205"] = skipped["PH311"] = git["error"]
     if "PH312" in names:
         targets["PH312"] = targets["PH301"]
@@ -86,6 +86,7 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
     required = {name for name, item in env["variables"].items() if item["requirement"] != "OPTIONAL"}
     targets["PH201"] = ("variables", len(required) if env["templates"] else 0)
     targets["PH202"] = ("variables", len(required))
+    targets["PH204"] = ("templates", len(env["templates"]))
     if not env["complete"]:
         gap(("PH201",), "ENV_TEMPLATE", len(required - env["declared"]))
     gap(("PH201" if env["templates"] else "PH202",), "UNKNOWN_KEY", metrics.get("unknown_keys", 0))

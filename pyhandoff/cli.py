@@ -62,6 +62,7 @@ def parse_arguments():
         help=tr("Target operating system (default: all)"),
     )
     parser.add_argument("--manifest", type=Path, metavar="FILE", help=tr("Write a new handoff checklist (.md or .json)"))
+    parser.add_argument("--sarif", type=Path, metavar="FILE", help=tr("Write a new SARIF 2.1.0 report"))
     parser.add_argument("--verify-external", action="store_true", help=tr("Check local external paths for the manifest"))
     parser.add_argument("--output", type=Path, help=tr("Write a new JSON file"))
     parser.add_argument("--exclude", action="append", default=[], help=tr("Exclude a name or glob (repeatable)"))
@@ -88,7 +89,7 @@ def parse_arguments():
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["check"],
+        choices=["check", "rules"],
         help=tr("Inspect a Python project"),
     )
 
@@ -129,6 +130,8 @@ def parse_arguments():
     if args.manifest and (args.explain or args.manifest.suffix.lower() not in {".md", ".json"}
                           or args.manifest == args.output):
         parser.error("--manifest requires a separate .md or .json file and a project scan")
+    if args.sarif and (args.explain or args.sarif in {args.output, args.manifest}):
+        parser.error("--sarif requires a separate file and a project scan")
     return args
 
 
@@ -291,9 +294,27 @@ def main():
         title = tr(RULE_NAMES[rule])
         advice = ADVICE[rule][int(args.lang == "zh")]
         if args.json:
-            print(json.dumps(dict(schema_version=1, rule=rule, title=title, advice=advice)))
+            print(json.dumps(dict(schema_version=1, rule=rule, title=title, advice=advice), ensure_ascii=False))
         else:
             console.print(f"{rule}  {title}\n{advice}")
+        return 0
+
+    if args.command == "rules":
+        from .explain import ADVICE
+        import json
+        items = [
+            {
+                "rule": rule,
+                "title": tr(title),
+                "advice": ADVICE[rule][int(args.lang == "zh")],
+            }
+            for rule, title in RULE_NAMES.items()
+        ]
+        if args.json:
+            print(json.dumps(dict(schema_version=1, rules=items), ensure_ascii=False))
+        else:
+            for item in items:
+                console.print(f'{item["rule"]}  {item["title"]}\n{item["advice"]}\n')
         return 0
 
     reference = None
@@ -321,7 +342,7 @@ def main():
                 args.path or "."
             )
 
-        elif args.quiet or args.json or args.output or args.manifest or args.strict:
+        elif args.quiet or args.json or args.output or args.manifest or args.strict or args.sarif:
 
             project_path = Path.cwd().resolve()
 
@@ -346,7 +367,7 @@ def main():
         return 130
 
     from .pst import PROFILE, attach_review
-    prompted = not (args.command or args.output or args.manifest or args.strict or args.quiet or args.json)
+    prompted = not (args.command or args.output or args.manifest or args.strict or args.quiet or args.json or args.sarif)
     use_pst = args.pst or (prompted and not args.no_pst and
                           (os.environ.get("PYHANDOFF_PST_ROOT") or PROFILE.is_file()))
     start_time = perf_counter()
@@ -431,6 +452,14 @@ def main():
             return 2
         if not args.json:
             console.print(tr("Handoff checklist"), str(args.manifest), markup=False)
+    if args.sarif:
+        from .json_reporter import sarif_report
+        try:
+            with args.sarif.open("x", encoding="utf-8") as stream:
+                stream.write(sarif_report(results, project_path))
+        except OSError as error:
+            print(f"[ERROR] {error}", file=sys.stderr)
+            return 2
     if args.json or args.output:
         payload = (json_report(results[0][0], elapsed) if len(results) == 1
                    else workspace_json(project_path, results, elapsed))

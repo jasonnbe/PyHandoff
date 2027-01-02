@@ -39,7 +39,8 @@ class ScanProgress:
     def update(self, label, done, total, path):
         if done == 0:
             self.bar.reset(self.task, total=total, description=tr(label), count="")
-        count = f"{done}/{total}  {done * 100 // total}%"
+        percent = done * 100 // total if total else 100
+        count = f"{done}/{total}  {percent}%"
         if path and self.console.width >= 88:
             count += "  " + safe_text(path.name)[:24]
         self.bar.update(self.task, completed=done, count=count)
@@ -79,8 +80,9 @@ class LineProgress:
         now = monotonic()
         if done in (0, total) or now >= self.next_update:
             self.next_update = now + 0.15
-            filled = 20 * done // total
+            filled = 20 * done // total if total else 20
+            percent = done * 100 // total if total else 100
             bar = "=" * filled + " " * (20 - filled)
-            self.write(f"{tr(label)}  {done}/{total}  {done * 100 // total}%  [{bar}]")
+            self.write(f"{tr(label)}  {done}/{total}  {percent}%  [{bar}]")
             if done == total:
                 self.finished = f"{tr('Completed')}  {total}/{total}  100%  [{bar}]"

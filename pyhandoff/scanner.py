@@ -36,7 +36,10 @@ def exclusion_filter(project_path, exclude):
     patterns = list(exclude)
     ignore = project_path / ".pyhandoffignore"
     if not is_link(ignore) and ignore.is_file():
-        patterns.extend(ignore.read_text(encoding="utf-8-sig").splitlines())
+        try:
+            patterns.extend(ignore.read_text(encoding="utf-8-sig").splitlines())
+        except (OSError, UnicodeError):
+            pass
     patterns = [p.strip().rstrip("/") for p in patterns if p.strip() and not p.strip().startswith("#")]
 
     def ignored(path):
