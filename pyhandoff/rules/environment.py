@@ -1,6 +1,8 @@
 import ast
 import re
 
+from ..core.resolver import Resolver
+
 
 # ============================================================
 # PH201 - Undocumented environment variable
@@ -54,150 +56,6 @@ ENV_KEY_PATTERN = re.compile(
 
 
 # ============================================================
-# Collect os module import aliases
-# ============================================================
-
-def collect_os_aliases(tree, reach=None):
-
-    os_aliases = set()
-    getenv_aliases = set()
-    environ_aliases = set()
-
-    for node in ast.walk(tree):
-        if reach and not reach.reachable(node):
-            continue
-
-        # import os
-        # import os as system
-        if isinstance(node, ast.Import):
-
-            for alias in node.names:
-
-                if alias.name == "os":
-
-                    os_aliases.add(
-                        alias.asname or "os"
-                    )
-
-        # from os import getenv
-        # from os import environ
-        elif isinstance(node, ast.ImportFrom):
-
-            if node.module != "os" or node.level != 0:
-                continue
-
-            for alias in node.names:
-
-                if alias.name == "getenv":
-
-                    getenv_aliases.add(
-                        alias.asname or "getenv"
-                    )
-
-                elif alias.name == "environ":
-
-                    environ_aliases.add(
-                        alias.asname or "environ"
-                    )
-
-    return {
-        "os": os_aliases,
-        "getenv": getenv_aliases,
-        "environ": environ_aliases,
-    }
-
-
-# ============================================================
-# Identify os.environ expressions
-# ============================================================
-
-def is_environ_node(node, aliases):
-
-    # from os import environ
-    # environ["API_KEY"]
-    if isinstance(node, ast.Name):
-
-        return node.id in aliases["environ"]
-
-    # os.environ
-    if isinstance(node, ast.Attribute):
-
-        if node.attr != "environ":
-            return False
-
-        return (
-            isinstance(node.value, ast.Name)
-            and node.value.id in aliases["os"]
-        )
-
-    return False
-
-
-# ============================================================
-# Identify environment access functions
-# ============================================================
-
-def get_environment_function(node, aliases):
-
-    # getenv("API_KEY")
-    if isinstance(node, ast.Name):
-
-        if node.id in aliases["getenv"]:
-            return "os.getenv"
-
-    if isinstance(node, ast.Attribute):
-
-        # os.getenv("API_KEY")
-        if node.attr == "getenv":
-
-            if (
-                isinstance(node.value, ast.Name)
-                and node.value.id in aliases["os"]
-            ):
-                return "os.getenv"
-
-        # os.environ.get("API_KEY")
-        if node.attr == "get":
-
-            if is_environ_node(node.value, aliases):
-                return "os.environ.get"
-
-    return None
-
-
-# ============================================================
-# Extract literal environment variable name
-# ============================================================
-
-def extract_variable_name(node):
-
-    if not isinstance(node, ast.Constant):
-        return None
-
-    if not isinstance(node.value, str):
-        return None
-
-    name = node.value
-
-    if not name:
-        return None
-
-    if "\x00" in name or "=" in name:
-        return None
-
-    return name
-
-
-# ============================================================
-# Ignore common operating system variables
-# ============================================================
-
-def is_system_variable(name):
-
-    return name in SYSTEM_ENV_VARIABLES
-
-
-# ============================================================
 # Extract function arguments
 # ============================================================
 
@@ -243,124 +101,39 @@ def get_requirement_type(default_node):
 
 
 # ============================================================
-# Inspect environment function calls
-# ============================================================
-
-def inspect_environment_call(
-    node,
-    aliases,
-    file_path
-):
-
-    function_name = get_environment_function(
-        node.func,
-        aliases
-    )
-
-    if function_name is None:
-        return None
-
-    key_node, default_node = extract_call_arguments(node)
-
-    variable_name = extract_variable_name(key_node)
-
-    if variable_name is None:
-        return None
-
-    if is_system_variable(variable_name):
-        return None
-
-    requirement = get_requirement_type(
-        default_node
-    )
-
-    return {
-        "name": variable_name,
-        "file": file_path,
-        "line": node.lineno,
-        "function": function_name,
-        "requirement": requirement,
-    }
-
-
-# ============================================================
-# Inspect os.environ["VARIABLE"]
-# ============================================================
-
-def inspect_environment_subscript(
-    node,
-    aliases,
-    file_path
-):
-
-    # Ignore assignments and deletions
-    if not isinstance(node.ctx, ast.Load):
-        return None
-
-    if not is_environ_node(node.value, aliases):
-        return None
-
-    variable_name = extract_variable_name(
-        node.slice
-    )
-
-    if variable_name is None:
-        return None
-
-    if is_system_variable(variable_name):
-        return None
-
-    return {
-        "name": variable_name,
-        "file": file_path,
-        "line": node.lineno,
-        "function": "os.environ[]",
-        "requirement": "REQUIRED",
-    }
-
-
-# ============================================================
-# Inspect environment usage in a Python file
+# Identify environment variables in reachable expressions.
 # ============================================================
 
 def inspect_environment(tree, file_path, reach=None):
-
+    resolver = reach.resolver if reach else Resolver(tree, file_path)
     variables = []
-
-    aliases = collect_os_aliases(tree, reach)
-
     for node in ast.walk(tree):
         if reach and not reach.reachable(node):
             continue
-
-        result = None
-
         if isinstance(node, ast.Call):
+            function = resolver.function_name(node)
+            if function not in {"os.getenv", "os.environ.get"}:
+                continue
+            key, default = extract_call_arguments(node)
+            requirement = get_requirement_type(default)
+            if resolver.resolve(default):
+                requirement = "OPTIONAL"
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            if resolver.names.get(node.value) != "os.environ":
+                continue
+            function, key, requirement = "os.environ[]", node.slice, "REQUIRED"
+        else:
+            continue
+        name = resolver.resolve(key)
+        if not name or name.kind != "str" or not name.text or name.text in SYSTEM_ENV_VARIABLES:
+            continue
+        if "=" in name.text or "\x00" in name.text:
+            continue
+        variables.append(dict(name=name.text, file=file_path, line=node.lineno,
+                              function=function, requirement=requirement))
+    return sorted(variables, key=lambda item: item["line"])
 
-            result = inspect_environment_call(
-                node,
-                aliases,
-                file_path
-            )
 
-        elif isinstance(node, ast.Subscript):
-
-            result = inspect_environment_subscript(
-                node,
-                aliases,
-                file_path
-            )
-
-        if result:
-            variables.append(result)
-
-    return sorted(
-        variables,
-        key=lambda item: item["line"]
-    )
-
-
-# ============================================================
 # Find environment template files
 # ============================================================
 
@@ -465,6 +238,7 @@ def group_environment_variables(variables):
             "line": item["line"],
             "function": item["function"],
             "requirement": item["requirement"],
+            **{k: item[k] for k in ("cell", "cell_line") if k in item},
         })
 
     return grouped
@@ -560,6 +334,7 @@ def check_environment(project_path, variables):
             "file": first_reference["file"],
             "line": first_reference["line"],
             "detail": name,
+            **{k: first_reference[k] for k in ("cell", "cell_line") if k in first_reference},
             "severity": "warning",
             "references": references,
         })

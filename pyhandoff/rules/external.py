@@ -34,7 +34,7 @@ SHELL_BUILTINS = {
 }
 
 
-def command_path(node, resolver):
+def command_path(node, resolver, dynamic=None, file_path=None):
     name = resolver.function_name(node)
     if name not in COMMAND_CALLS and name != "shutil.which":
         return None
@@ -51,8 +51,33 @@ def command_path(node, resolver):
     elif isinstance(arg, (ast.List, ast.Tuple)):
         arg = arg.elts[0] if arg.elts else None
         command_line = False
-    value = resolver.resolve(arg)
-    if not value or value.kind == "number":
+    if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)
+            and arg.func.attr == "split" and not arg.args and not arg.keywords):
+        source = resolver.resolve(arg.func.value)
+        if source and source.kind == "str" and source.text.strip():
+            return command_token(source.text.split(None, 1)[0])
+    value = resolver.resolve(arg) or resolver.programs.get(arg)
+    if not value:
+        # A complete first token is enough even when later arguments are unknown.
+        prefix = resolver.prefixes.get(arg)
+        match = COMMAND_HEAD.match(prefix.text) if command_line and prefix else None
+        if match and prefix.text[match.end():][:1].isspace():
+            return command_token(match.group(1).strip("\"'"))
+        if dynamic is not None and arg and resolver.names.get(arg) != "sys.executable":
+            choices = resolver.choices.get(arg)
+            candidates = []
+            if choices:
+                for option in choices.values:
+                    text = option.text
+                    if command_line and option.kind != "path":
+                        head = COMMAND_HEAD.match(text)
+                        text = head.group(1).strip("\"'") if head else ""
+                    if option.kind != "number" and command_token(text):
+                        candidates.append({"program": PureWindowsPath(text).name})
+            dynamic.append(dict(file=file_path, line=node.lineno, function=name,
+                                reason="DYNAMIC_COMMAND", candidates=candidates))
+        return None
+    if value.kind == "number":
         return None
     text = value.text
     if command_line and value.kind != "path":
@@ -60,6 +85,10 @@ def command_path(node, resolver):
         if not match:
             return None
         text = match.group(1).strip("\"'")
+    return command_token(text)
+
+
+def command_token(text):
     if (not text or text.startswith(("-", "$", "%", "~")) or "://" in text
             or any(c in text for c in "\r\n\0=")):
         return None
@@ -75,13 +104,13 @@ def program_name(text):
     return program
 
 
-def inspect_external(tree, file_path, resolver, target="all", reach=None):
+def inspect_external(tree, file_path, resolver, target="all", reach=None, dynamic=None):
     reach = reach or Reachability(tree, resolver, target)
     issues = []
     for node, context in reach.nodes.items():
         if not isinstance(node, ast.Call) or not context.systems:
             continue
-        text = command_path(node, resolver)
+        text = command_path(node, resolver, dynamic, file_path)
         if not text:
             continue
         program = program_name(text)

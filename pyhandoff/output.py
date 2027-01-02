@@ -7,7 +7,6 @@ from collections import defaultdict
 from pathlib import Path
 
 from rich.text import Text
-from rich.tree import Tree
 
 from .theme import console
 
@@ -17,10 +16,8 @@ from .config import (
     DESCRIPTION,
 )
 
-from .display import (
-    build_tree,
-    safe_text,
-)
+from .display import safe_text
+from .project_tree import ProjectTree
 
 
 # ============================================================
@@ -198,110 +195,21 @@ def print_value(label, value, style="number"):
 
 
 # ============================================================
-# Create Rich directory tree
-# ============================================================
-
-def add_tree_items(parent, directory):
-
-    items = sorted(
-        directory.items(),
-        key=lambda item: (
-            item[1] is None,
-            item[0].lower()
-        )
-    )
-
-    for name, content in items:
-
-        name = safe_text(name)
-
-        if isinstance(content, dict):
-
-            branch = parent.add(
-                Text(
-                    f"{name}/",
-                    style="directory"
-                ),
-                guide_style="structure",
-            )
-
-            add_tree_items(
-                branch,
-                content
-            )
-
-        else:
-
-            parent.add(
-                Text(
-                    name,
-                    style="filename"
-                )
-            )
-
-
-# ============================================================
-# Display project directory tree
-# ============================================================
-
-def print_project_tree(report):
-
-    project_path = report["project_path"]
-
-    python_files = report["python_files"]
-
-    directory_tree = build_tree(
-        project_path,
-        python_files
-    )
-
-    root = Tree(
-        Text(
-            safe_text(report["project_name"]) + "/",
-            style="directory"
-        ),
-        guide_style="structure",
-    )
-
-    add_tree_items(
-        root,
-        directory_tree
-    )
-
-    from rich.padding import Padding
-
-    console.print(
-        Padding(root, (0, 0, 0, 4))
-    )
-
-
-# ============================================================
 # Project overview
 # ============================================================
 
-def print_overview(report, verbose=False):
+def print_overview(report, verbose=False, tree=None):
 
     heading(tr("Project Overview"))
 
     print_value(tr("Target OS"), report["target"])
     file_count = len(report["python_files"])
 
-    # Avoid printing huge trees in normal mode
-    if verbose or file_count <= 30:
-
-        print_project_tree(report)
-
-    else:
-
-        console.print(
-            f"    {safe_text(report['project_name'])}/",
-            style="directory"
-        )
-
-        console.print(
-            tr("    └── Use --verbose to display all files."),
-            style="muted"
-        )
+    tree = tree or ProjectTree(report, verbose=verbose)
+    if not tree.interactive:
+        tree.draw(console)
+    if not tree.interactive and not tree.full:
+        console.print(tr("    Use --browse to toggle folders or --tree all to show everything."), style="muted")
 
     console.print()
 
@@ -491,6 +399,8 @@ def print_issues(report, verbose=False):
             )
         )
         encoding_lines = [str(i["line"]) for i in file_issues if i["rule"] == "PH404"]
+        if file_name.endswith(".ipynb"):
+            encoding_lines = []
         if not verbose and len(encoding_lines) > 1:
             first = next(i for i in file_issues if i["rule"] == "PH404")
             file_issues = [i for i in file_issues if i["rule"] != "PH404" or i is first]
@@ -510,6 +420,9 @@ def print_issues(report, verbose=False):
                 if line_number is not None
                 else "-"
             )
+
+            if issue.get("cell"):
+                location = f"{tr('Cell')} {issue['cell']} L{issue['cell_line']} "
 
             line = Text("    ")
 
@@ -645,7 +558,7 @@ def print_verbose_details(report):
 
     dependency_report = report["dependency_report"]
 
-    for name in ("requirements.txt", "pyproject.toml"):
+    for name in sorted(set(dependency_report["files"]) | {"requirements.txt", "pyproject.toml"}):
 
         found = name in dependency_report["files"]
 
@@ -686,8 +599,10 @@ def print_verbose_details(report):
             style="normal"
         )
 
+        location = (f"{tr('Cell')} {item['cell']} L{item['cell_line']}"
+                    if item.get("cell") else str(item["line"]))
         line.append(
-            f"  {safe_text(item['file'])}:{item['line']}",
+            f"  {safe_text(item['file'])}:{location}",
             style="info"
         )
 
@@ -749,9 +664,35 @@ def print_verbose_details(report):
 # Display incomplete or skipped checks
 # ============================================================
 
-def print_diagnostics(report):
+def diagnostic_messages(report, verbose=False):
 
     messages = []
+    dynamic = report["dynamic"]
+    labels = {
+        "RUNTIME_CODE": "Runtime code was not executed or inspected",
+        "CALL_ARGUMENT": "Paths from helper arguments",
+        "SELECTION": "Collection paths",
+        "BRANCH": "Conditional paths",
+        "LOOP": "Loop paths",
+        "ENV_DEFAULT": "Environment fallback",
+        "DYNAMIC_PATH": "Unknown resource path",
+        "DYNAMIC_IMPORT": "Unknown module name",
+        "DYNAMIC_COMMAND": "Unknown program name",
+    }
+    for item in dynamic if verbose else dynamic[:5]:
+        location = f'{item["file"]}:L{item["line"]}'
+        if "cell" in item:
+            location = f'{item["file"]} #{item["cell"]}:L{item["cell_line"]}'
+        label = tr(labels[item["reason"]])
+        if "definition" in item:
+            location += f' → {item["definition"]}:L{item["definition_line"]}'
+        options = ", ".join(
+            f'{c["resource"]} ({tr(c["status"])})' if "resource" in c else c.get("program") or c.get("module", "")
+            for c in item["candidates"]
+        )
+        messages.append(f'{location} {item["function"]}() {label} {options}'.rstrip())
+    if not verbose and len(dynamic) > 5:
+        messages.append(tr("Show {count} more dynamic calls with -v.").format(count=len(dynamic) - 5))
 
     reasons = {
         "EXTERNAL_CWD": "working directory outside the project or on another system",
@@ -804,6 +745,11 @@ def print_diagnostics(report):
             tr("Some checks could not be fully verified.")
         )
 
+    return messages
+
+
+def print_diagnostics(report, verbose=False):
+    messages = diagnostic_messages(report, verbose)
     if not messages:
         return
 
@@ -997,6 +943,7 @@ def render_report(
     elapsed,
     verbose=False,
     quiet=False,
+    tree=None,
 ):
 
 
@@ -1010,6 +957,7 @@ def render_report(
     # Project overview
     print_overview(
         report,
+        tree=tree,
         verbose=verbose
     )
 
@@ -1019,7 +967,7 @@ def render_report(
     print_inspection_results(report)
 
     # Diagnostics
-    print_diagnostics(report)
+    print_diagnostics(report, verbose)
 
     # Detailed information
     if verbose:

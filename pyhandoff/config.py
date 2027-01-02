@@ -1,4 +1,4 @@
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 
 AUTHOR = "Jasonnbe"
 
@@ -19,7 +19,7 @@ IGNORE_DIRS = {
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
-    ".tox",
+    ".tox", ".nox", ".ipynb_checkpoints", "__pypackages__", ".eggs", ".pixi",
 }
 
 
@@ -34,4 +34,36 @@ IMPORT_PACKAGE_MAP = {
     "dateutil": "python-dateutil",
     "serial": "pyserial",
     "flask_sqlalchemy": "flask-sqlalchemy",
+    "cv2": "opencv-python", "skimage": "scikit-image", "fitz": "pymupdf",
+    "docx": "python-docx", "pptx": "python-pptx", "jwt": "pyjwt",
+    "OpenSSL": "pyopenssl", "ldap": "python-ldap", "magic": "python-magic",
+    "attr": "attrs", "zmq": "pyzmq", "usb": "pyusb", "win32api": "pywin32",
+    "win32com": "pywin32", "win32gui": "pywin32", "win32con": "pywin32",
+    "win32process": "pywin32", "pythoncom": "pywin32", "git": "gitpython",
+    "discord": "discord.py", "telegram": "python-telegram-bot",
+    "MySQLdb": "mysqlclient", "mysql": "mysql-connector-python",
+    "rest_framework": "djangorestframework",
+    "corsheaders": "django-cors-headers", "decouple": "python-decouple",
+    "multipart": "python-multipart", "flask_cors": "flask-cors",
+    "flask_login": "flask-login", "googleapiclient": "google-api-python-client",
+    "slugify": "python-slugify", "barcode": "python-barcode",
+    "Levenshtein": "levenshtein",
+    "ruamel": "ruamel-yaml",
+    "Cryptodome": "pycryptodomex",
+    "pkg_resources": "setuptools", "wx": "wxpython",
+    "jose": "python-jose", "bson": "pymongo", "gridfs": "pymongo",
+    "mpl_toolkits": "matplotlib", "ffmpeg": "ffmpeg-python",
+}
+
+PACKAGE_ALTERNATIVES = {
+    "cv2": {"opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"},
+    "psycopg2": {"psycopg2-binary"},
+    "tensorflow": {"tensorflow-cpu", "tensorflow-macos", "tensorflow-intel"},
+    "onnxruntime": {"onnxruntime-gpu", "onnxruntime-directml"},
+    "pygame": {"pygame-ce"},
+    "jwt": {"jwt"},
+    "PIL": {"pillow-simd"},
+    "bs4": {"bs4"},
+    "discord": {"py-cord"},
+    "ffmpeg": {"python-ffmpeg"},
 }

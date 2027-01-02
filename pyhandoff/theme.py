@@ -1,3 +1,5 @@
+import os
+
 from rich.console import Console
 from rich.theme import Theme
 
@@ -63,8 +65,20 @@ THEME = Theme({
 # Global Rich Console
 # ============================================================
 
-console = Console(
-    theme=THEME,
-    highlight=False,
-    markup=False,
-)
+def create_console():
+    # PyCharm's Run window can render ANSI even when stdout is not a TTY.
+    force = os.getenv("PYHANDOFF_FORCE_COLOR", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    return Console(
+        theme=THEME,
+        force_terminal=True if force else None,
+        color_system="truecolor" if force else "auto",
+        legacy_windows=False if force else None,
+        no_color=False if force else None,
+        highlight=False,
+        markup=False,
+    )
+
+
+console = create_console()

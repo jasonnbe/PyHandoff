@@ -77,7 +77,7 @@ def implicit_encoding(node, function, resolver):
     def argument(index, key):
         return node.args[index] if len(node.args) > index else kwargs.get(key)
 
-    if function in ("open", "io.open", "Path.open"):
+    if function in ("open", "io.open", "Path.open", "builtins.open", "aiofiles.open", "anyio.open_file"):
         offset = 0 if function == "Path.open" else 1
         mode = argument(offset, "mode")
         if mode is not None:
@@ -115,10 +115,14 @@ def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=N
     for node, context in reach.nodes.items():
         if not context.systems or isinstance(node, (ast.Subscript, ast.If)):
             continue
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+        imported = resolver.resolve(resolver.import_argument(node))
+        if isinstance(node, (ast.Import, ast.ImportFrom)) or (imported and imported.kind == "str"):
             if context.optional or (isinstance(node, ast.ImportFrom) and node.level):
                 continue
-            modules = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+            if imported:
+                modules = [imported.text]
+            else:
+                modules = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
             for module in modules:
                 root = module.partition(".")[0]
                 if root in local_modules:
@@ -144,7 +148,7 @@ def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=N
         if function in {"pathlib.Path", "Path"}:
             path = resolver.resolve(node)
         elif function in RESOURCE_FUNCTIONS or function == "os.startfile":
-            path = resolver.resolve(get_resource_argument(node))
+            path = resolver.resolve(get_resource_argument(node, function))
         elif isinstance(node.func, ast.Attribute):
             receiver = resolver.resolve(node.func.value)
             if receiver and receiver.kind == "path":

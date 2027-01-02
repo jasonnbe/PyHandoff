@@ -1,8 +1,10 @@
 from .rules.environment import check_environment
 from contextlib import nullcontext
-from rich.text import Text
+from .progress import LineProgress, ScanProgress
+from .project_tree import LARGE_PROJECT, ProjectTree
 
 import argparse
+import os
 import sys
 
 from .i18n import tr, set_language
@@ -16,7 +18,7 @@ from .core.targets import SYSTEMS
 
 from .theme import console
 
-from .scanner import scan_python_files
+from .scanner import SOURCE_TYPES, scan_python_files, sibling_modules
 
 from .analyzer import (
     analyze_project,
@@ -56,6 +58,9 @@ def parse_arguments():
         help=tr("Target operating system (default: all)"),
     )
     parser.add_argument("--output", type=Path, help=tr("Write a new JSON file"))
+    parser.add_argument("--exclude", action="append", default=[], help=tr("Exclude a name or glob (repeatable)"))
+    parser.add_argument("--stubs", action="store_true", help=tr("Include .pyi stub files"))
+    parser.add_argument("--no-notebooks", action="store_true", help=tr("Skip Jupyter notebooks"))
     parser.add_argument("--strict", action="store_true", help=tr("Exit with code 1 on warnings"))
 
     parser.add_argument(
@@ -75,8 +80,13 @@ def parse_arguments():
     parser.add_argument(
         "path",
         nargs="?",
-        help=tr("Project directory"),
+        help=tr("Project directory or source file"),
     )
+
+    parser.add_argument("--tree", choices=("auto", "issues", "all"), default="auto",
+                        help=tr("Choose which directories to expand"))
+    parser.add_argument("--reference", type=Path, help=tr("Open a saved UTF-8 text report alongside this scan"))
+    parser.add_argument("--browse", action="store_true", help=tr("Browse directories after the report"))
 
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--json", action="store_true", help=tr("Print JSON only"))
@@ -114,10 +124,10 @@ def validate_project_path(value):
             tr("Path does not exist.")
         )
 
-    if not path.is_dir():
+    if not path.is_dir() and not (path.is_file() and path.suffix.lower() in SOURCE_TYPES):
 
         raise ValueError(
-            tr("The path is not a directory.")
+            tr("Expected a project directory or Python source file.")
         )
 
     return path.resolve()
@@ -156,6 +166,18 @@ def get_project_path():
 def main():
 
     args = parse_arguments()
+
+    reference = None
+    if args.reference:
+        if args.quiet or args.json or not args.reference.is_file():
+            print("[ERROR] --reference requires a text file and interactive output.", file=sys.stderr)
+            return 2
+        try:
+            reference = args.reference.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as error:
+            print(f"[ERROR] {error}", file=sys.stderr)
+            return 2
+        args.browse = True
 
     # Display logo and legend
     if not args.quiet and not args.json:
@@ -196,28 +218,15 @@ def main():
 
     start_time = perf_counter()
 
-    # Only show animations in interactive terminals
-    show_spinner = (
-        not args.quiet
-        and not args.json
-        and console.file.isatty()
-    )
-
-    if show_spinner:
-
-        animation = console.status(
-            Text(
-                tr("Scanning Python files..."),
-                style="inspection"
-            ),
-            spinner="dots",
-            spinner_style="logo",
-            refresh_per_second=12,
-        )
-
-    else:
-
-        animation = nullcontext()
+    live = console.is_terminal and not console.is_dumb_terminal
+    animation = nullcontext()
+    if not (args.quiet or args.json):
+        if os.environ.get("PYCHARM_HOSTED", ""):
+            animation = LineProgress(console)
+        elif live and console.file.isatty():
+            animation = ScanProgress(console)
+        elif console.is_terminal or args.browse or not args.command:
+            animation = LineProgress(console)
 
     try:
 
@@ -225,8 +234,11 @@ def main():
 
             # Scan Python files
             python_files = scan_python_files(
-                project_path
+                project_path, exclude=args.exclude, stubs=args.stubs, notebooks=not args.no_notebooks
             )
+            single_file = project_path.is_file()
+            if single_file:
+                project_path = project_path.parent
 
             if not python_files:
 
@@ -234,18 +246,11 @@ def main():
 
                 return 1
 
-            # Update animation
-            if progress is not None:
-
-                progress.update(
-                    Text(
-                        tr("Analyzing Python source code..."),
-                        style="inspection"
-                    )
-                )
-
             # Analyze Python files
+            dynamic = []
             local_modules = get_local_modules(project_path, python_files)
+            if single_file:
+                local_modules.update(sibling_modules(project_path))
             (
                 project_imports,
                 errors,
@@ -257,17 +262,12 @@ def main():
                 project_path,
                 python_files,
                 local_modules,
-                target=args.target,
+                target=args.target, dynamic=dynamic, progress=progress,
             )
 
             if progress is not None:
 
-                progress.update(
-                    Text(
-                        tr("Classifying dependencies..."),
-                        style="inspection"
-                    )
-                )
+                progress.stage("Classifying dependencies...")
 
             # Classify dependencies
             dependencies = classify_imports(
@@ -277,12 +277,7 @@ def main():
 
             if progress is not None:
 
-                progress.update(
-                    Text(
-                        tr("Inspecting Git repository..."),
-                        style="inspection"
-                    )
-                )
+                progress.stage("Inspecting Git repository...")
 
             # Git inspection
             git_report = inspect_git(
@@ -297,12 +292,7 @@ def main():
 
             if progress is not None:
 
-                progress.update(
-                    Text(
-                        tr("Generating inspection report..."),
-                        style="inspection"
-                    )
-                )
+                progress.stage("Generating inspection report...")
 
             # Build unified report
             report = build_report(
@@ -316,8 +306,13 @@ def main():
                 errors=errors,
                 environment_report=environment_report,
                 platform_issues=platform_issues,
+                dynamic=dynamic,
                 target=args.target,
             )
+
+    except (OSError, UnicodeError) as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        return 2
 
     except KeyboardInterrupt:
 
@@ -346,12 +341,22 @@ def main():
             sys.stdout.write(payload)
             return exit_code
 
+    prompted = not (args.command or args.output or args.strict or args.quiet)
+    browse = (args.browse or (prompted and len(python_files) > LARGE_PROJECT))
+    if browse and not (live and sys.stdin.isatty() and console.file.isatty()):
+        if not args.quiet:
+            console.print(tr("Enable terminal emulation for interactive browsing."), style="muted")
+        browse = False
+    tree = None if args.quiet else ProjectTree(report, args.tree, args.verbose, browse)
+
     # Display final report
-    render_report(
-        report,
-        elapsed,
-        verbose=args.verbose,
-        quiet=args.quiet,
-    )
+    with console.capture() if browse and tree else nullcontext() as capture:
+        render_report(report, elapsed, verbose=args.verbose, quiet=args.quiet, tree=tree)
+    if capture:
+        from .browser import TreeBrowser
+        original = capture.get()
+        console.file.write(original)
+        console.file.flush()
+        TreeBrowser(tree, elapsed, original, reference).run(mouse=True)
 
     return exit_code

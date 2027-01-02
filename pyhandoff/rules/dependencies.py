@@ -1,277 +1,22 @@
-from packaging.requirements import Requirement, InvalidRequirement
 from packaging.utils import canonicalize_name
 
-from ..config import IMPORT_PACKAGE_MAP
+from ..config import IMPORT_PACKAGE_MAP, PACKAGE_ALTERNATIVES
 from ..display import separator
+from ..core.declarations import DEPENDENCY_FILES, Declarations, find_dependency_files
+
+
+def load_dependencies(dependency_files, diagnostics=None):
+    if not dependency_files:
+        return set(), True
+    name, path = next(iter(dependency_files.items()))
+    root = path.parents[len(name.split("/")) - 1]
+    parser = Declarations(root)
+    for path in dependency_files.values():
+        parser.read(path)
+    if diagnostics is not None:
+        diagnostics.extend(parser.diagnostics)
+    return parser.packages, not parser.diagnostics
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-
-
-# ============================================================
-# Supported dependency files
-# ============================================================
-
-DEPENDENCY_FILES = (
-    "requirements.txt",
-    "pyproject.toml",
-)
-
-
-# ============================================================
-# Find dependency declaration files
-# ============================================================
-
-def find_dependency_files(project_path):
-
-    found_files = {}
-
-    for file_name in DEPENDENCY_FILES:
-
-        file_path = project_path / file_name
-
-        if file_path.is_file():
-            found_files[file_name] = file_path
-
-    return found_files
-
-
-# ============================================================
-# Parse requirements.txt
-# ============================================================
-
-def parse_requirements(file_path):
-
-    packages = set()
-
-    complete = True
-
-    try:
-
-        with open(
-            file_path,
-            "r",
-            encoding="utf-8-sig"
-        ) as f:
-
-            for line_number, line in enumerate(f, start=1):
-
-                line = line.strip()
-
-                # Skip empty lines and comments
-                if not line or line.startswith("#"):
-                    continue
-
-                # Remove common inline comments
-                line = line.split(" #", 1)[0].strip()
-
-                if not line:
-                    continue
-
-                # Skip unsupported pip directives
-                if line.startswith("-"):
-
-                    complete = False
-
-                    print(
-                        f"    [!] Unsupported pip directive: "
-                        f"{file_path.name}:{line_number}"
-                    )
-
-                    continue
-
-                try:
-
-                    requirement = Requirement(line)
-
-                    package_name = canonicalize_name(
-                        requirement.name
-                    )
-
-                    packages.add(package_name)
-
-                except InvalidRequirement:
-
-                    complete = False
-
-                    print(
-                        f"    [!] Invalid or unsupported requirement: "
-                        f"{file_path.name}:{line_number}"
-                    )
-
-    except (OSError, UnicodeError) as error:
-
-        print(
-            f"    [-] Cannot read {file_path.name}: "
-            f"{error}"
-        )
-
-        complete = False
-
-    return packages, complete
-
-
-# ============================================================
-# Parse pyproject.toml
-# ============================================================
-
-def parse_pyproject(file_path):
-
-    packages = set()
-
-    complete = True
-
-    try:
-
-        with open(file_path, "rb") as f:
-            data = tomllib.load(f)
-
-        project = data.get("project", {})
-
-        # Validate project configuration
-        if not isinstance(project, dict):
-
-            print(
-                "    [!] Invalid [project] configuration."
-            )
-
-            return packages, False
-
-        # Check whether dependencies are declared
-        if "dependencies" not in project:
-
-            print(
-                "    [!] No supported project.dependencies "
-                "section found."
-            )
-
-            complete = False
-
-        dependencies = project.get("dependencies", [])
-
-        # Validate dependency list
-        if not isinstance(dependencies, list):
-
-            print(
-                "    [!] Invalid dependency list in pyproject.toml."
-            )
-
-            return packages, False
-
-        # Detect optional dependencies
-        if "optional-dependencies" in project:
-
-            print(
-                "    [!] Optional dependencies are not fully "
-                "supported yet."
-            )
-
-            complete = False
-
-        # Detect dynamic dependencies
-        dynamic = project.get("dynamic", [])
-
-        if not isinstance(dynamic, list):
-
-            print(
-                "    [!] Invalid dynamic configuration."
-            )
-
-            complete = False
-
-        elif "dependencies" in dynamic:
-
-            print(
-                "    [!] Dynamic dependencies detected."
-            )
-
-            complete = False
-
-        # Parse dependency declarations
-        for dependency in dependencies:
-
-            if not isinstance(dependency, str):
-
-                complete = False
-
-                print(
-                    "    [!] Invalid dependency entry "
-                    "in pyproject.toml."
-                )
-
-                continue
-
-            try:
-
-                requirement = Requirement(dependency)
-
-                package_name = canonicalize_name(
-                    requirement.name
-                )
-
-                packages.add(package_name)
-
-            except InvalidRequirement:
-
-                complete = False
-
-                print(
-                    "    [!] Invalid or unsupported dependency "
-                    "in pyproject.toml."
-                )
-
-    except (OSError, ValueError) as error:
-
-        print(
-            f"    [-] Cannot read {file_path.name}: "
-            f"{error}"
-        )
-
-        complete = False
-
-    return packages, complete
-
-
-# ============================================================
-# Load dependency declarations
-# ============================================================
-
-def load_dependencies(dependency_files):
-
-    declared = set()
-
-    complete = True
-
-    # Parse requirements.txt
-    if "requirements.txt" in dependency_files:
-
-        packages, parsed = parse_requirements(
-            dependency_files["requirements.txt"]
-        )
-
-        declared.update(packages)
-
-        complete = complete and parsed
-
-    # Parse pyproject.toml
-    if "pyproject.toml" in dependency_files:
-
-        packages, parsed = parse_pyproject(
-            dependency_files["pyproject.toml"]
-        )
-
-        declared.update(packages)
-
-        complete = complete and parsed
-
-    return declared, complete
-
-
-# ============================================================
-# Resolve import names to distribution names
-# ============================================================
 
 def resolve_package_name(module):
 
@@ -423,7 +168,7 @@ def compare_dependencies(third_party, declared, complete):
 
         package_name = resolve_package_name(module)
 
-        if package_name in declared:
+        if package_name in declared or declared.intersection(PACKAGE_ALTERNATIVES.get(module, ())):
 
             status = "DECLARED"
 

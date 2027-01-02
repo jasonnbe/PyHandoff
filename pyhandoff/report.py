@@ -1,6 +1,4 @@
 from collections import Counter
-from contextlib import redirect_stdout
-from io import StringIO
 
 from .rules.platform import PLATFORM_RULES
 
@@ -46,6 +44,8 @@ def create_issue(
     origins=(),
     platforms=None,
     confidence=None,
+    cell=None,
+    cell_line=None,
 ):
 
     return {
@@ -56,6 +56,7 @@ def create_issue(
         "severity": severity,
         "references": references or [],
         "origins": origins,
+        **({"cell": cell, "cell_line": cell_line} if cell else {}),
         **({"platforms": platforms, "confidence": confidence} if platforms else {}),
     }
 
@@ -111,20 +112,7 @@ def collect_dependencies(
             "diagnostics": diagnostics,
         }
 
-    # Capture legacy dependency parser output
-    output = StringIO()
-
-    with redirect_stdout(output):
-
-        declared, complete = load_dependencies(
-            files
-        )
-
-    diagnostics = [
-        line.strip()
-        for line in output.getvalue().splitlines()
-        if line.strip()
-    ]
+    declared, complete = load_dependencies(files, diagnostics)
 
     # Compare dependencies
     results = compare_dependencies(
@@ -185,6 +173,7 @@ def build_report(
     environment_report,
     platform_issues=(),
     target="all",
+    dynamic=(),
 ):
 
     issues = []
@@ -216,6 +205,7 @@ def build_report(
                 line=item["line"],
                 detail=item["path"],
                 origins=item.get("origins", ()),
+                cell=item.get("cell"), cell_line=item.get("cell_line"),
             )
         )
 
@@ -235,6 +225,7 @@ def build_report(
                 line=item["line"],
                 detail=item["resource"],
                 origins=item.get("origins", ()),
+                cell=item.get("cell"), cell_line=item.get("cell_line"),
             )
         )
 
@@ -321,6 +312,16 @@ def build_report(
     )
 
     source_incomplete = bool(errors)
+    uncertain_rules = set()
+    for item in dynamic:
+        if item["reason"] == "RUNTIME_CODE":
+            source_incomplete = True
+        elif item["reason"] == "DYNAMIC_IMPORT":
+            uncertain_rules.update(("PH101/103", "PH401", "PH402"))
+        elif item["reason"] == "DYNAMIC_COMMAND":
+            uncertain_rules.update(("PH403", "PH405", "PH501", "PH507"))
+        else:
+            uncertain_rules.update(("PH003", "PH004", "PH301", "PH302"))
 
     resource_unverified = any(
         item["status"] == "UNVERIFIED"
@@ -352,6 +353,7 @@ def build_report(
         incomplete=False,
     ):
 
+        incomplete = incomplete or rule in uncertain_rules
         if skipped:
             status = "SKIP"
 
@@ -513,6 +515,7 @@ def build_report(
         "dependency_report": dependency_report,
         "path_issues": path_issues,
         "resources": resources,
+        "dynamic": dynamic,
         "environment": environment_report,
         "git": git_report,
         "issues": issues,

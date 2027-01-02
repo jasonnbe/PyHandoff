@@ -3,6 +3,8 @@ import ast
 import sys
 import tokenize
 
+from .core.notebooks import parse_notebook
+from .core.project import ProjectIndex
 from .core.targets import Reachability
 from .core.resolver import Resolver
 from .rules.paths import inspect_paths
@@ -12,6 +14,8 @@ from .rules.resources import inspect_resources
 
 
 def parse_python_file(file_path):
+    if file_path.suffix.lower() == ".ipynb":
+        return parse_notebook(file_path)
     with tokenize.open(file_path) as f:
         source_code = f.read()
 
@@ -21,12 +25,31 @@ def parse_python_file(file_path):
     )
 
 
-def extract_imports(tree, reach=None):
+def extract_imports(tree, reach=None, resolver=None, dynamic=None, file_path=None):
     imports = set()
 
     for node in ast.walk(tree):
         if reach and not reach.reachable(node):
             continue
+
+        if reach and reach.nodes.get(node, reach.root).optional:
+            continue
+
+        if resolver and isinstance(node, ast.Call):
+            function = resolver.function_name(node)
+            if function in {"exec", "eval", "builtins.exec", "builtins.eval"} and dynamic is not None:
+                dynamic.append(dict(file=file_path, line=node.lineno, function=function,
+                                    reason="RUNTIME_CODE", candidates=[]))
+            arg = resolver.import_argument(node)
+            value = resolver.resolve(arg)
+            if value and value.kind == "str" and all(p.isidentifier() for p in value.text.split(".")):
+                imports.add(value.text.partition(".")[0])
+            elif not value and arg and dynamic is not None:
+                options = resolver.choices.get(arg)
+                names = [{"module": v.text} for v in options.values
+                         if v.kind == "str" and all(p.isidentifier() for p in v.text.split("."))] if options else []
+                dynamic.append(dict(file=file_path, line=node.lineno, function=function,
+                                    reason="DYNAMIC_IMPORT", candidates=names))
 
         if isinstance(node, ast.Import):
 
@@ -41,7 +64,19 @@ def extract_imports(tree, reach=None):
     return imports
 
 
-def analyze_project(project_path, python_files, local_modules=None, target="all"):
+def tracked(items, label, progress):
+    if not progress:
+        yield from items
+        return
+    total = len(items)
+    for index, path in enumerate(items):
+        progress.update(label, index, total, path)
+        yield path
+    if total:
+        progress.update(label, total, total, None)
+
+
+def analyze_project(project_path, python_files, local_modules=None, target="all", dynamic=None, progress=None):
 
     if local_modules is None:
         python_files = list(python_files)
@@ -54,19 +89,28 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
     environment_variables = []
     platform_issues = []
 
-    for file_path in python_files:
-
+    trees = {}
+    dynamic_calls = []
+    for file_path in tracked(python_files, "Parsing", progress):
         relative_path = file_path.relative_to(project_path)
-
         try:
-
-            # Parse Python source code
             tree = parse_python_file(file_path)
+            trees[relative_path] = tree
+            errors.extend((relative_path, msg) for msg in getattr(tree, "diagnostics", ()))
+        except (SyntaxError, OSError, UnicodeError, ValueError, RecursionError) as error:
+            errors.append((relative_path, str(error)))
 
+    index = ProjectIndex(trees, target)
+    for relative_path in tracked(trees, "Analyzing", progress):
+        tree = trees[relative_path]
+        try:
             # Extract imports
-            resolver = Resolver(tree, relative_path, target=target)
+            resolver = Resolver(tree, relative_path, target=target, project=index)
             reach = Reachability(tree, resolver, target, local_modules)
-            imports = extract_imports(tree, reach)
+            pending = []
+            imports = extract_imports(tree, reach, resolver, pending, relative_path)
+            if relative_path.as_posix() == "setup.py":
+                imports.discard("setuptools")
 
             # PH001 - Absolute paths
             file_path_issues = inspect_paths(
@@ -83,6 +127,7 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
                 relative_path,
                 resolver,
                 reach,
+                pending,
             )
 
             # PH201 / PH202 - Environment variables
@@ -95,7 +140,7 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
             file_platform = inspect_platform(
                 tree, relative_path, local_modules, resolver=resolver, reach=reach
             )
-            file_platform.extend(inspect_external(tree, relative_path, resolver, reach=reach))
+            file_platform.extend(inspect_external(tree, relative_path, resolver, reach=reach, dynamic=pending))
 
         except (
             SyntaxError,
@@ -111,6 +156,14 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
 
             continue
 
+        if hasattr(tree, "cells"):
+            for records in (file_path_issues, file_resources, file_environment, file_platform, pending):
+                for item in records:
+                    if item["line"] in tree.cells:
+                        item["cell"], item["cell_line"] = tree.cells[item["line"]]
+
+        if dynamic is not None:
+            dynamic_calls.extend(sorted(pending, key=lambda item: item["line"]))
         # Save analysis results
         project_imports[relative_path] = imports
 
@@ -120,6 +173,17 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
 
         environment_variables.extend(file_environment)
         platform_issues.extend(file_platform)
+
+    if dynamic is not None:
+        # A wrapper that always reads a constant file was checked at its definition.
+        definite = {(r["file"], r["line"], r["function"], r["resource"]) for r in resources}
+        for item in dynamic_calls:
+            if item["reason"] == "CALL_ARGUMENT" and all(
+                (item["definition"], item["definition_line"], item["function"], c["resource"]) in definite
+                for c in item["candidates"]
+            ):
+                continue
+            dynamic.append(item)
 
     return (
         project_imports,
@@ -136,6 +200,8 @@ def get_local_modules(project_path, python_files):
     for file_path in python_files:
 
         relative_path = file_path.relative_to(project_path)
+        if relative_path.suffix.lower() == ".ipynb":
+            continue
         parts = relative_path.parts
 
         if len(parts) == 1:

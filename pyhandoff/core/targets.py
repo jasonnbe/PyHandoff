@@ -39,6 +39,10 @@ def operand(node, values, resolver):
 
 
 def evaluate(node, values, resolver):
+    if resolver.names.get(node) in {"typing.TYPE_CHECKING", "typing_extensions.TYPE_CHECKING"}:
+        return False
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return node.value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         result = evaluate(node.operand, values, resolver)
         return None if result is None else not result

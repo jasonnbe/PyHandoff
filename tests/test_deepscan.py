@@ -1,0 +1,463 @@
+"""End-to-end DeepScan fixtures. No optional reader libraries are installed."""
+
+import ast
+import json
+import os
+import sys
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from textwrap import dedent
+from unittest.mock import patch
+
+from pyhandoff import cli
+from pyhandoff.core.readers import READERS
+from pyhandoff.rules.resources import inspect_resources
+from pyhandoff.scanner import scan_python_files
+
+
+class DeepScanTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def write(self, name, text=""):
+        p = self.root / name
+        p.parent.mkdir(exist_ok=True, parents=True)
+        p.write_text(dedent(text).lstrip(), encoding="utf8")
+        return p
+
+    def scan(self, *flags, source=".", code=0):
+        argv = ["pyhandoff", "check", str(self.root / source), "--json", *flags]
+        with patch("sys.argv", argv), redirect_stdout(StringIO()) as out:
+            self.assertEqual(cli.main(), code)
+        return json.loads(out.getvalue())
+
+    def test_nested_helpers_and_package_exports(self):
+        self.write("src/game/__init__.py", "from .paths import asset as image")
+        self.write("src/game/paths.py", """
+            from pathlib import Path
+            ROOT = Path(__file__).parent
+            def folder():
+                return ROOT / "assets"
+            def asset(name, *, ext=".png"):
+                base = folder()
+                return base / (name + ext)
+            raise RuntimeError("never execute")
+        """)
+        self.write("app.py", """
+            from game import image as load
+            open(load("logo"), "rb")
+            load("icon", ext=".jpg").read_bytes()
+        """)
+        self.write("src/game/assets/logo.png")
+        report = self.scan()
+        self.assertEqual([(r["resource"], r["status"]) for r in report["resources"]],
+                         [("src/game/assets/logo.png", "FOUND"), ("src/game/assets/icon.jpg", "MISSING")])
+        self.assertIn("paths.py:asset", str(report["resources"]))
+        self.assertEqual(report["dynamic"], [])
+
+    def test_package_data_cwd_icons_and_program_probe(self):
+        self.write("src/pkg/__init__.py")
+        self.write("src/pkg/data.gz")
+        self.write("examples/data.zip")
+        self.write("examples/a.png")
+        self.write("examples/demo.py", """
+            import subprocess, gzip, zipfile, os
+            from pathlib import Path as P
+            from importlib.resources import files
+            from PIL import Image
+            gzip.open(files("pkg") / "data.gz", "rb")
+            zipfile.ZipFile(P.cwd() / "data.zip")
+            icons = {"a": "a.png", "b": "b.png"}
+            images = {k: Image.open(path) for k, path in icons.items()}
+            subprocess.check_output("dot -V".split())
+            cmd = "find . -name " + name + ".rst"
+            os.popen(cmd)
+        """)
+        report = self.scan()
+        self.assertEqual([r["status"] for r in report["resources"]], ["FOUND", "CWD_RISK"])
+        loop, = report["dynamic"]
+        self.assertEqual([c["status"] for c in loop["candidates"]], ["CWD_RISK", "MISSING"])
+        self.assertEqual([i["detail"] for i in report["issues"] if i["rule"] == "PH501"], ["dot", "find"])
+
+    def test_constant_wrapper_is_not_dynamic(self):
+        self.write("app.py", """
+            def load():
+                return open("asset.dat", "rb")
+            load()
+        """)
+        self.write("asset.dat")
+        report = self.scan()
+        self.assertEqual(report["dynamic"], [])
+        self.assertEqual(len(report["resources"]), 1)
+
+    def test_reader_wrapper(self):
+        self.write("pkg/io_utils.py", """
+            from pathlib import Path
+            def load(name):
+                p = Path(__file__).parent / (name + ".json")
+                return p.read_text(encoding="utf8")
+        """)
+        self.write("app.py", """
+            from pkg.io_utils import load
+            load("settings")
+            load("missing")
+        """)
+        self.write("pkg/settings.json")
+        report = self.scan()
+        items = [d for d in report["dynamic"] if d["reason"] == "CALL_ARGUMENT"]
+        self.assertEqual([d["candidates"][0]["status"] for d in items], ["FOUND", "MISSING"])
+        self.assertEqual(items[0]["definition"], "pkg/io_utils.py")
+        self.assertEqual(items[0]["file"], "app.py")
+        self.assertNotIn("PH004", report["counts"])
+
+    def test_dynamic_resources(self):
+        self.write("app.py", """
+            import os
+            from pathlib import Path
+            for name in ["foo","bar"]:
+                open(f"{name}.txt","rb")
+            p = Path(os.getenv("ASSET_FILE", "default.txt"))
+            p.read_bytes()
+            open(input(), "rb")
+            open(input(), "wb")
+            [open("items/" + item, "rb") for item in ("a", "b")]
+            path = Path(input())
+            path.read_bytes()
+            client.open(input())
+        """)
+        self.write("foo.txt")
+        with patch("os.environ", dict(os.environ, ASSET_FILE="private-value")):
+            report = self.scan()
+        self.assertNotIn("private-value", str(report))
+        self.assertEqual(report["resources"], [])
+        self.assertNotIn("PH004", report["counts"])
+        self.assertTrue(next(c["incomplete"] for c in report["checks"] if c["rule"] == "PH004"))
+        items = report["dynamic"]
+        self.assertEqual([d["reason"] for d in items],
+                         ["LOOP", "ENV_DEFAULT", "DYNAMIC_PATH", "LOOP", "DYNAMIC_PATH"])
+        self.assertEqual([(c["resource"], c["status"]) for c in items[0]["candidates"]],
+                         [("foo.txt", "FOUND"), ("bar.txt", "MISSING")])
+        self.assertEqual(items[1]["candidates"][0]["resource"], "default.txt")
+        self.assertEqual(items[2]["line"], 7)
+
+    def test_branch_target_and_selection(self):
+        self.write("cfg.py", """
+            import sys
+            if sys.platform == "win32":
+                NAME = "win"
+            else:
+                NAME = "unix"
+        """)
+        self.write("app.py", """
+            from cfg import NAME
+            open(NAME + ".txt", "rb")
+            d = {"a":"first", "b":"second"}
+            open(d.get("b"), "rb")
+            open(d[input()], "rb")
+            open("yes" if flag else "no", "rb")
+        """)
+        report = self.scan()
+        self.assertEqual([d["reason"] for d in report["dynamic"]], ["BRANCH", "SELECTION", "BRANCH"])
+        self.assertEqual([r["resource"] for r in self.scan("--target", "windows")["resources"]],
+                         ["win.txt", "second"])
+
+    def test_commands_imports_and_unknown_notebook(self):
+        self.write("app.py", """
+            import sys, os, subprocess as sp
+            from importlib import import_module as load
+            load(input())
+            sp.run([input(), "private-argument"])
+            sp.run([sys.executable, input()])
+            os.system(f"ffmpeg -i {source}")
+            os.system(f"convert{suffix} -h")
+        """)
+        self.write("x.ipynb", json.dumps({"cells": [
+            {"cell_type": "code", "source": "open(input(), 'rb')"}]}))
+        report = self.scan()
+        self.assertNotIn("private-argument", str(report))
+        self.assertEqual([i["detail"] for i in report["issues"] if i["rule"] == "PH501"], ["ffmpeg"])
+        self.assertEqual([d["reason"] for d in report["dynamic"]],
+                         ["DYNAMIC_IMPORT", "DYNAMIC_COMMAND", "DYNAMIC_COMMAND", "DYNAMIC_PATH"])
+        self.assertEqual(report["dynamic"][-1]["cell_line"], 1)
+        self.assertTrue(all(c["incomplete"] for c in report["checks"]
+                            if c["rule"] in {"PH101/103", "PH501", "PH403"}))
+
+    def test_runtime_choices_and_opaque_code(self):
+        self.write("app.py", """
+            from importlib import import_module as load
+            import os
+            load('winreg')
+            load('plugin_a' if flag else 'plugin_b')
+            os.system("ffmpeg -v" if flag else "sox private-argument")
+            exec("raise RuntimeError('private-code')")
+        """)
+        report = self.scan("--target", "linux")
+        self.assertEqual(report["counts"], {"PH401": 1})
+        modules, commands, code = report["dynamic"]
+        self.assertEqual(modules["candidates"], [{"module": "plugin_a"}, {"module": "plugin_b"}])
+        self.assertEqual(commands["candidates"], [{"program": "ffmpeg"}, {"program": "sox"}])
+        self.assertEqual(code["reason"], "RUNTIME_CODE")
+        self.assertNotIn("private-", str(report))
+        self.assertTrue(all(c["incomplete"] for c in report["checks"]))
+
+    def test_expansion_limits(self):
+        self.write("app.py", """
+            def recurse(name):
+                return recurse(name)
+            open(recurse('x'), 'rb')
+            for name in %r:
+                open(name, 'rb')
+        """ % [str(i) for i in range(17)])
+        report = self.scan()
+        self.assertEqual([d["candidates"] for d in report["dynamic"]], [[], []])
+        self.assertEqual(report["counts"], {})
+
+    def test_src_relative_import_chain(self):
+        self.write("src/game/settings.py", """
+            from pathlib import Path as P
+            ROOT = P(__file__).resolve().parent / "assets"
+            KEY = "GAME_" + "TOKEN"
+        """)
+        self.write("src/game/constants.py", "from .settings import ROOT\nIMAGE = ROOT / 'hero.png'")
+        self.write("src/game/main.py", """
+            from .constants import IMAGE as hero
+            import game.settings as cfg
+            from PIL import Image
+            from os import environ as env
+            Image.open(hero)
+            open(cfg.ROOT / "other.dat", "rb")
+            env[cfg.KEY]
+        """)
+        self.write("src/game/assets/hero.png")
+        self.write(".env.example", "OTHER=secret")
+        self.write("requirements.txt", "Pillow")
+        report = self.scan()
+        self.assertEqual([r["status"] for r in report["resources"]], ["FOUND", "MISSING"])
+        self.assertIn("settings.py:ROOT", str(report["resources"][0]["origins"]))
+        self.assertEqual(report["counts"], {"PH004": 1, "PH201": 1})
+        self.assertIn("GAME_TOKEN", str(report["issues"]))
+        self.assertNotIn("secret", str(report))
+
+    def test_recursive_modules(self):
+        self.write("a.py", "from b import B\nA = B")
+        self.write("b.py", "from a import A\nB = A")
+        self.write("app.py", "from a import A\nopen(A, 'rb')")
+        self.assertEqual(self.scan()["resources"], [])
+
+    def test_single_file_local_imports(self):
+        self.write("main.py", "import helpers, app, srcpkg")
+        self.write("helpers.py", "if :")
+        self.write("app/__init__.py", "raise RuntimeError()")
+        self.write("src/srcpkg/__init__.py", "if :")
+        result = self.scan(source="main.py")
+        self.assertEqual(result["dependencies"]["local"], ["app", "helpers", "srcpkg"])
+        self.assertEqual(result["files"], ["main.py"])
+        self.assertEqual(result["counts"], {})
+
+    def test_types_includes_excludes(self):
+        for name in ("main.pyw", "api.pyi", "dist/x.py", "work/pyvenv.cfg", "work/h.py",
+                     "demo.ipynb", "docs/extra.py", "docs/nested/__init__.py", "ignored.py"):
+            self.write(name)
+        self.write(".pyhandoffignore", "# comment\nignored.py\ndocs/nested/")
+        self.assertEqual(self.scan("--no-notebooks", "--exclude", "docs/*")["files"], ["main.pyw"])
+        self.assertEqual(self.scan("--no-notebooks", "--stubs", "--exclude", "docs")["files"],
+                         ["api.pyi", "main.pyw"])
+        self.assertEqual(self.scan(source="api.pyi")["files"], ["api.pyi"])
+        self.assertEqual(len(scan_python_files(self.root)), 3)
+
+    def test_notebook_cells(self):
+        cells = [
+            {"cell_type": "markdown", "source": "import unused"},
+            {"cell_type": "code", "source": ["%matplotlib inline\n", "DATA = 'data.csv'"]},
+            {"cell_type": "code", "source": "%%bash\nexit 1"},
+            {"cell_type": "code", "source": "import pandas as pd\npd.read_csv(DATA)",
+             "outputs": [{"text": "sensitive-output"}]},
+        ]
+        self.write("demo.ipynb", json.dumps({"cells": cells}))
+        report = self.scan()
+        self.assertNotIn("sensitive-output", str(report))
+        self.assertEqual(report["dependencies"]["third_party"], ["pandas"])
+        item, = report["resources"]
+        self.assertEqual((item["resource"], item["cell"], item["cell_line"]), ("data.csv", 4, 2))
+        self.assertEqual(next(i["cell"] for i in report["issues"] if i["rule"] == "PH004"), 4)
+
+    def test_notebook_parse_recovery(self):
+        self.write("x.ipynb", json.dumps({"cells": [
+            {"cell_type": "code", "source": "bad("},
+            {"cell_type": "code", "source": 'open("still.txt", "rb")'},
+        ]}))
+        report = self.scan(code=2)
+        self.assertEqual(report["counts"], {"PARSE": 1, "PH004": 1})
+
+    def test_runtime_imports(self):
+        self.write("app.py", """
+            from typing import TYPE_CHECKING as typing_only
+            import importlib as il
+            if typing_only:
+                import fake_type
+            try:
+                import optional
+            except ImportError:
+                pass
+            lib = 'yaml'
+            il.import_module(lib)
+            __import__('cv2.dnn')
+            il.import_module(unknown)
+        """)
+        self.write("requirements.txt", "pyyaml\nopencv-python-headless")
+        report = self.scan()
+        self.assertEqual(report["dependencies"]["third_party"], ["cv2", "yaml"])
+        self.assertEqual(report["counts"], {})
+
+    def test_pip_recursion(self):
+        self.write("requirements.txt", "-r deps/base.txt\n-r deps/base.txt\n--index-url https://example.org")
+        self.write("deps/base.txt", "--requirement ../requirements.txt\nrequests>=2 # app")
+        self.write("main.py", "import requests, absent")
+        self.assertEqual(self.scan()["counts"], {"PH101": 1})
+        self.write("requirements.txt", "-r ../external.txt")
+        report = self.scan()
+        self.assertTrue(report["summary"]["incomplete"])
+        self.assertNotIn("PH101", report["counts"])
+
+    def test_package_managers(self):
+        self.write("main.py", "import yaml, cv2, requests, torch, skimage, docx, dotenv, psycopg2")
+        self.write("pyproject.toml", """
+            [project]
+            dependencies = ["requests"]
+            [project.optional-dependencies]
+            image = ["scikit-image"]
+            [tool.poetry.dependencies]
+            python = "^3.10"
+            opencv-contrib-python = "*"
+            [tool.poetry.group.dev.dependencies]
+            pyyaml = "*"
+            [dependency-groups]
+            db = ["psycopg2-binary"]
+        """)
+        self.write("setup.cfg", "[options]\ninstall_requires =\n    python-docx")
+        self.write("Pipfile", '[packages]\ntorch = "*"')
+        self.write("requirements/dev.txt", "python-dotenv")
+        report = self.scan()
+        self.assertEqual(report["counts"], {})
+        self.assertEqual(len(report["dependency_status"]), 8)
+
+    def test_setup_never_executes(self):
+        marker = self.root / "marker"
+        self.write("setup.py", f"""
+            from setuptools import setup
+            from pathlib import Path
+            Path({str(marker)!r}).touch()
+            setup(install_requires=["requests"], extras_require={{"dev": ["pytest"]}})
+        """)
+        self.write("app.py", "import requests, pytest")
+        report = self.scan()
+        self.assertFalse(marker.exists())
+        self.assertEqual(report["counts"], {"PH001": 1})  # Absolute marker in the source.
+        self.assertEqual(report["dependency_status"]["pytest"], "DECLARED")
+        self.assertEqual(report["dependency_status"]["requests"], "DECLARED")
+
+    def test_expression_forms(self):
+        self.write("demo.py", """
+            from pathlib import Path as P
+            import os
+            paths = {"table": "rows.csv"}
+            files = ["a.jpg", "b.jpg"]
+            open(paths["table"], "rb")
+            open("folder/{name}".format(name=files[1]), "rb")
+            open("folder/%s.%s" % ("hero", "png"), "rb")
+            open(P(__file__).with_suffix(".json"), "rb")
+            open(P(__file__).with_name("settings.toml"), "rb")
+            open(os.path.basename("folder/data.npy"), "rb")
+            open("{0.__class__}".format("unsafe"), "rb")
+            open("{:1000000000}".format(2), "rb")
+            paths["table"] = dynamic
+            open(paths["table"], "rb")
+        """)
+        self.assertEqual([i["resource"] for i in self.scan()["resources"]],
+                         ["rows.csv", "folder/b.jpg", "folder/hero.png", "demo.json",
+                          "settings.toml", "data.npy"])
+
+    def test_real_reader_keywords(self):
+        self.write("app.py", """
+            import torch as t, numpy as np, pandas as pd
+            from PIL import Image as Img
+            from scipy.io import loadmat as read
+            import cv2
+            t.load(f="weights.pt")
+            np.loadtxt(fname="rows.txt")
+            pd.read_excel(io="table.xlsx")
+            Img.open(fp="logo.png")
+            read(file_name="data.mat")
+            cv2.imread(filename="image.jpg")
+            pd.read_json('{"a":1}')
+            pd.read_parquet("s3://bucket/x")
+            np.save("result.npy", arr)
+            t.save(model, "model.pt")
+        """)
+        self.assertEqual(self.scan()["counts"]["PH004"], 6)
+
+    def test_catalog_positional_and_keyword(self):
+        for function, keywords in READERS.items():
+            with self.subTest(reader=function):
+                keyword = sorted(keywords)[0]
+                tree = ast.parse(f"{function}('assets/file.bin')\n{function}({keyword}='assets/file.bin')")
+                refs = inspect_resources(tree, self.root, Path("test.py"))
+                self.assertEqual([r["rule"] for r in refs], ["PH004", "PH004"])
+
+    def test_write_modes(self):
+        self.write("app.py", """
+            import gzip, zipfile, h5py, io, tarfile
+            gzip.open("out.gz", "wb")
+            zipfile.ZipFile("file.zip", mode="w")
+            h5py.File("x.h5", "a")
+            io.open("new.txt", "w", encoding="utf8")
+            tarfile.open("out.tar", "w:gz")
+            gzip.open("in.gz", "rb")
+        """)
+        self.assertEqual([r["resource"] for r in self.scan()["resources"]], ["in.gz"])
+
+    @unittest.skipUnless(sys.version_info >= (3, 12), "requires Python 3.12 syntax")
+    def test_type_statement(self):
+        self.write("demo.py", 'type Vector[T] = list[T]\nopen("sample.txt", "rb")')
+        self.assertEqual(self.scan()["counts"], {"PH004": 1})
+
+    def test_pure_path_helper(self):
+        self.write("main.py", """
+            from pathlib import Path
+            folder, ext = "images", ".png"
+            def asset(name):
+                return Path(__file__).parent / folder / (name + ext)
+            def loop(x):
+                return loop(x)
+            open(asset("hero"), "rb")
+            open(asset(name="boss"), "rb")
+            open(asset(dynamic), "rb")
+            open(loop("missing"), "rb")
+        """)
+        items = self.scan()["resources"]
+        self.assertEqual([item["resource"] for item in items], ["images/hero.png", "images/boss.png"])
+        self.assertIn(["asset", 3], items[0]["origins"])
+
+    def test_variable_environment_and_shadow(self):
+        self.write(".env.example", "OTHER=")
+        self.write("main.py", """
+            import os as system
+            KEY = "DB_" + "HOST"
+            system.getenv(KEY)
+            def read(system):
+                system.getenv("SHADOWED")
+            system = client
+            system.environ["IGNORED"]
+        """)
+        self.assertEqual([i["detail"] for i in self.scan()["issues"]], ["DB_HOST"])
+
+    def test_notebook_file_unknown(self):
+        self.write("file.ipynb", json.dumps({"cells": [
+            {"cell_type": "code", "source": 'from pathlib import Path\nopen(Path(__file__).parent / "x", "rb")'},
+        ]}))
+        self.assertEqual(self.scan()["resources"], [])

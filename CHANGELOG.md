@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0 · DeepScan](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.0)
+
+- Search paths and rule IDs, toggle the original report with Q, and load a saved text report via --reference. Keep the final progress line in PyCharm Run.
+- Rank Smart Tree branches by distinct error and warning counts, focus the folder with the most findings and navigate with arrow keys.
+- Read the full inspection report alongside the interactive tree, including diagnostics and project-level issues.
+- Show per-pass scan progress and focus large project trees on warnings and errors. Browse with mouse and keyboard in a Textual view via --browse without rescanning.
+- Support PYHANDOFF_FORCE_COLOR=1 for the PyCharm Run console and other ANSI-compatible output panes.
+
+- Scan individual files, Python notebooks and Windows scripts, with optional stubs and glob exclusions.
+- Trace nested helpers, package re-exports, finite branches, loops, comprehensions and environment defaults.
+- Report candidate paths, imports, programs and unresolved runtime calls in terminal and JSON output. Keep candidate-only misses out of PH004.
+- Track constants across local modules and resolve more string, collection, helper and pathlib expressions.
+- Expand file-reader coverage and dependency declaration formats. Report per-module declaration status in JSON.
+- Recognize constant dynamic imports and environment variable keys. Filter type-only imports and optional dependencies.
+
 ## [0.2.1 · CrossBridge](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.2.1)
 
 - Track simple working-directory changes and explain unverified resources instead of reporting them missing.
