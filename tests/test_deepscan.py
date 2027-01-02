@@ -185,7 +185,7 @@ class DeepScanTests(unittest.TestCase):
                          ["DYNAMIC_IMPORT", "DYNAMIC_COMMAND", "DYNAMIC_COMMAND", "DYNAMIC_PATH"])
         self.assertEqual(report["dynamic"][-1]["cell_line"], 1)
         self.assertTrue(all(c["incomplete"] for c in report["checks"]
-                            if c["rule"] in {"PH101/103", "PH501", "PH403"}))
+                            if c["rule"] in {"PH103", "PH501", "PH403"}))
 
     def test_runtime_choices_and_opaque_code(self):
         self.write("app.py", """
@@ -203,7 +203,84 @@ class DeepScanTests(unittest.TestCase):
         self.assertEqual(commands["candidates"], [{"program": "ffmpeg"}, {"program": "sox"}])
         self.assertEqual(code["reason"], "RUNTIME_CODE")
         self.assertNotIn("private-", str(report))
-        self.assertTrue(all(c["incomplete"] for c in report["checks"]))
+        checks = {c["rule"]: c for c in report["checks"]}
+        self.assertEqual(checks["PH401"]["coverage"], "PARTIAL")
+        self.assertEqual(checks["PH401"]["severity"], "WARN")
+        self.assertEqual(checks["PH407"]["status"], "PASS")
+        self.assertEqual(report["summary"]["runtime_calls"], 1)
+
+    def test_opaque_code_does_not_skip_static_rules(self):
+        self.write("core.py", "exec(dynamic)\neval(text)\npath = 'data.csv'")
+        self.write("graph.py", "path = shortest_path(graph)")
+        report = self.scan()
+        checks = {c["rule"]: c for c in report["checks"]}
+        self.assertEqual(checks["PH001"]["inspected"], 1)
+        self.assertEqual(checks["PH001"]["status"], "PASS")
+        self.assertEqual(checks["PH401"]["analyzed_files"], 2)
+        self.assertEqual(checks["PH401"]["unresolved"], 0)
+        self.assertEqual(checks["PH401"]["status"], "PASS")
+        self.assertEqual(checks["PH501"]["status"], "N/A")
+        self.assertEqual(report["summary"]["runtime_calls"], 2)
+        self.assertTrue(report["summary"]["incomplete"])
+        self.assertEqual(report["summary"]["skipped"], 0)
+        self.assertEqual(report["summary"]["partial"], 0)
+
+    def test_partial_coverage_is_independent_of_findings(self):
+        self.write("core.py", """
+            open("missing.dat", "rb")
+            open(input(), "rb")
+        """)
+        report = self.scan()
+        checks = {c["rule"]: c for c in report["checks"]}
+        self.assertEqual(checks["PH004"]["status"], "WARN")
+        self.assertEqual(checks["PH004"]["coverage"], "PARTIAL")
+        self.assertEqual(checks["PH004"]["reasons"], {"DYNAMIC_PATH": 1})
+        self.assertEqual(checks["PH004"]["inspected"], 2)
+        self.assertEqual(checks["PH003"]["status"], "PARTIAL")
+        self.assertEqual(checks["PH001"]["unresolved"], 1)
+        self.assertEqual(checks["PH401"]["status"], "PASS")
+        self.assertEqual(checks["PH301"]["status"], "SKIP")
+        self.assertEqual(report["summary"]["skipped"], 2)
+
+    def test_auxiliary_only_and_mixed_imports(self):
+        self.write("examples/app.py", "import flask, shared")
+        self.write("tools/team.py", "import requests")
+        self.write("src/pkg/tests/check.py", "import pytest")
+        self.write("docs/conf.py", "import sphinx")
+        self.write("benchmarks/demo.py", "import perf")
+        self.write("src/pkg/core.py", "import os")
+        report = self.scan("--strict")
+        self.assertEqual(report["counts"], {})
+        self.assertEqual(len(report["auxiliary_dependencies"]), 6)
+        self.assertEqual(report["core_dependencies"], [])
+        self.write("src/pkg/tools/worker.py", "import shared")
+        self.assertEqual(self.scan()["issues"][0]["detail"], "shared")
+        self.write("requirements.txt", "pytest")
+        report = self.scan("--strict", code=1)
+        self.assertEqual(report["counts"], {"PH101": 1})
+        self.assertEqual(report["issues"][0]["file"], "src/pkg/tools/worker.py")
+        self.assertEqual(report["core_dependencies"], ["shared"])
+        self.assertEqual([ref["scope"] for ref in report["dependency_usage"]["shared"]], ["core", "examples"])
+        self.assertEqual({a["module"] for a in report["auxiliary_dependencies"]},
+                         {"flask", "requests", "sphinx", "perf"})
+        self.assertEqual(report["dependency_status"]["pytest"], "DECLARED")
+
+    def test_dynamic_environment_is_local(self):
+        self.write("app.py", "import os\nos.getenv(input())")
+        checks = {c["rule"]: c for c in self.scan()["checks"]}
+        self.assertEqual(checks["PH202"]["reasons"], {"UNKNOWN_KEY": 1})
+        self.assertEqual(checks["PH202"]["status"], "PARTIAL")
+        self.assertEqual(checks["PH401"]["status"], "PASS")
+
+    def test_malformed_environment_template(self):
+        self.write("app.py", "import os\nos.environ['CONFIG_KEY']")
+        self.write(".env.example", "invalid line")
+        report = self.scan()
+        checks = {c["rule"]: c for c in report["checks"]}
+        self.assertEqual(checks["PH201"]["reasons"], {"ENV_TEMPLATE": 1})
+        self.assertEqual(checks["PH202"]["status"], "PASS")
+        self.assertEqual(report["summary"]["partial"], 1)
+        self.assertEqual(report["counts"], {})
 
     def test_expansion_limits(self):
         self.write("app.py", """

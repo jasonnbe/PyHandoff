@@ -2,7 +2,7 @@
 
 **Find out what could break on someone else’s machine before you share your Python project.**
 
-[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.3.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.0)
+[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.3.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.1)
 
 Your app runs on Windows. Will it run on a Linux server? From your project directory, check the target system without running your code.
 
@@ -26,13 +26,13 @@ This app imports a Windows-only module on line 1, references a missing image on 
 Install the release in a virtual environment, then scan your project.
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.3.0/pyhandoff-0.3.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.3.1/pyhandoff-0.3.1-py3-none-any.whl
 pyhandoff check . --verbose
 ```
 
 For a local checkout, run `python -m pip install .` from the PyHandoff source directory. Run `pyhandoff` without arguments for an interactive path prompt. Git checks use the local Git executable when available.
 
-## DeepScan · 0.3.0
+## DeepScan · 0.3.1
 
 Check one script, a notebook or an entire project. Use `--browse` to explore findings by file or rule ID in a terminal.
 
@@ -92,6 +92,14 @@ JSON schema 1 includes the version, project name, files, dependencies, resources
 | 130 | Cancelled. |
 
 A source analysis error still produces a report for the other files. Input and output failures may produce only a diagnostic on stderr.
+
+### Check status in 0.3.1
+
+PH101/103 and PH201/202 now have separate entries. PARSE reports source errors. JSON separates `severity` (WARN, ERROR or null) from `coverage` (COMPLETE, PARTIAL, SKIP or N/A). The display `status` prioritizes severity. Warning counts and partial rule counts can overlap.
+
+Use `-v` for inspection counts. JSON provides `inspected`, `unit`, `analyzed_files`, `unresolved` and `reasons`. SKIP means a prerequisite was unavailable. N/A means no applicable inputs were found. Opaque runtime code is a separate diagnostic. Unreadable source files may still affect multiple rules.
+
+Undeclared imports found only in examples, tools, tests, docs or benchmarks appear in `auxiliary_dependencies` and do not trigger strict mode on their own. PH101 and PH103 still cover shared imports used by core code. Classification uses paths relative to the scan root. Review `dependency_usage` for unconventional layouts.
 
 ### Progress and directory browsing
 

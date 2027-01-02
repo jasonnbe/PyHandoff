@@ -248,8 +248,10 @@ def create_path_issue(node, value, file_path):
 # Check a statically known path
 # ============================================================
 
-def check_expression(node, file_path, resolver):
+def check_expression(node, file_path, resolver, observed=None):
     value = resolver.resolve(node)
+    if observed is not None and (value.kind != "number" if value else not isinstance(node, ast.Constant)):
+        observed[node] = value is not None
     if not value or value.anchored or value.kind == "number":
         return None
     issue = create_path_issue(node, value.text, file_path)
@@ -258,7 +260,7 @@ def check_expression(node, file_path, resolver):
     return issue
 
 
-def check_function_call(node, file_path, resolver):
+def check_function_call(node, file_path, resolver, observed=None):
 
     issues = []
 
@@ -284,7 +286,7 @@ def check_function_call(node, file_path, resolver):
 
         argument = node.args[position]
 
-        issue = check_expression(argument, file_path, resolver)
+        issue = check_expression(argument, file_path, resolver, observed)
 
         if issue:
             issues.append(issue)
@@ -295,7 +297,7 @@ def check_function_call(node, file_path, resolver):
         if keyword.arg not in PATH_KEYWORDS and keyword.arg not in READERS.get(function_name, ()):
             continue
 
-        issue = check_expression(keyword.value, file_path, resolver)
+        issue = check_expression(keyword.value, file_path, resolver, observed)
 
         if issue:
             issues.append(issue)
@@ -307,7 +309,7 @@ def check_function_call(node, file_path, resolver):
 # Check variable assignments
 # ============================================================
 
-def check_assignment(node, file_path, resolver):
+def check_assignment(node, file_path, resolver, observed=None):
 
     issues = []
 
@@ -345,7 +347,11 @@ def check_assignment(node, file_path, resolver):
         if not is_path_variable(variable_name):
             continue
 
-        issue = check_expression(value, file_path, resolver)
+        # Names like "path" and "root" also describe graphs and trees. Require
+        # actual string/path evidence before counting a name-only assignment.
+        if not resolver.inferred(value) and value not in resolver.path_nodes:
+            continue
+        issue = check_expression(value, file_path, resolver, observed)
 
         if issue:
             issues.append(issue)
@@ -357,7 +363,8 @@ def check_assignment(node, file_path, resolver):
 # Inspect a single AST
 # ============================================================
 
-def inspect_paths(tree, file_path, resolver=None, reach=None):
+def inspect_paths(tree, file_path, resolver=None, reach=None, metrics=None):
+    observed = {} if metrics is not None else None
 
     resolver = resolver or Resolver(tree, file_path)
 
@@ -374,7 +381,7 @@ def inspect_paths(tree, file_path, resolver=None, reach=None):
                 check_function_call(
                     node,
                     file_path,
-                    resolver,
+                    resolver, observed,
                 )
             )
 
@@ -385,9 +392,13 @@ def inspect_paths(tree, file_path, resolver=None, reach=None):
                 check_assignment(
                     node,
                     file_path,
-                    resolver,
+                    resolver, observed,
                 )
             )
+
+    if metrics is not None:
+        metrics["expressions"] += len(observed)
+        metrics["unknown_expressions"] += sum(not resolved for resolved in observed.values())
 
     # Remove duplicate findings
     unique_issues = {}

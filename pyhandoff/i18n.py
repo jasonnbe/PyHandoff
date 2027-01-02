@@ -1,6 +1,16 @@
 """Terminal translations. Rule IDs and machine-readable statuses stay stable."""
 
 ZH = {
+    "Source parsing": "源码解析", "Undeclared dependencies": "未声明依赖",
+    "Missing dependency file": "缺少依赖声明文件",
+    "Undocumented environment variables": "未声明环境变量",
+    "Missing environment template": "缺少环境变量模板",
+    "PARTIAL": "部分完成", "Partial checks": "部分完成的检查", "Not applicable": "不适用",
+    "Unresolved": "未确定", "expressions": "表达式", "modules": "模块", "commands": "命令",
+    "resources": "资源", "variables": "变量", "examples": "示例", "tools": "工具",
+    "tests": "测试", "docs": "文档", "benchmarks": "基准测试",
+    "Review auxiliary dependencies separately": "以下依赖仅见于辅助代码，请单独核对",
+    "{warnings} warnings, {errors} errors, {partial} partial, {skipped} skipped, {not_applicable} N/A.": "{warnings} 条警告，{errors} 个错误，部分完成 {partial} 项，跳过 {skipped} 项，不适用 {not_applicable} 项。",
     "Completed": "处理完成",
     "Search": "搜索", "File or PH code": "文件名或 PH 编号",
     "Report": "原报告", "Back": "返回", "No matches": "没有匹配项",

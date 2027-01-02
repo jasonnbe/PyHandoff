@@ -14,7 +14,7 @@ from textual.widgets import Footer, Input, Static, TabbedContent, TabPane, Tree
 
 from .display import safe_text
 from .i18n import tr
-from .output import diagnostic_messages, issue_detail
+from .output import auxiliary_note, coverage_detail, diagnostic_messages, issue_detail
 from .theme import BLUE, GREEN, ORANGE, PURPLE, RED, YELLOW
 
 
@@ -64,8 +64,10 @@ def report_pages(report, elapsed):
             checks.append(tr(check["title"]))
             if check["count"]:
                 checks.append(f' ×{check["count"]}', style=ORANGE)
-            if check["incomplete"]:
-                checks.append(tr(" (incomplete)"), style="#a6adc8")
+            if check["coverage"] == "PARTIAL" and status != "PARTIAL":
+                checks.append(" · " + tr("PARTIAL"), style=BLUE)
+            if check["coverage"] not in {"SKIP", "N/A"}:
+                checks.append("\n" + coverage_detail(check), style="#a6adc8")
             checks.append("\n")
 
         heading(data, "Dependency Details")
@@ -74,8 +76,13 @@ def report_pages(report, elapsed):
             listing(data, title, deps[kind])
         declared = report["dependency_report"]
         listing(data, "Dependency Declaration Details", declared["files"])
+        if declared["auxiliary"]:
+            heading(data, "Review auxiliary dependencies separately")
+            for item in declared["auxiliary"]:
+                data.append(safe_text(auxiliary_note(item)) + "\n")
         for module, status in sorted(declared["results"].items()):
-            field(data, safe_text(module), status)
+            if module in declared["core"]:
+                field(data, safe_text(module), status)
         heading(data, "Resource Details")
         for item in report["resources"]:
             field(data, item["status"], item["resource"])
@@ -261,7 +268,8 @@ class TreeBrowser(App):
         if "summary" in report:
             stats = Text()
             for key, title, color in (("passed", "Passed checks", GREEN), ("warnings", "Warnings", ORANGE),
-                                      ("errors", "Errors", RED), ("skipped", "Skipped checks", "#a6adc8")):
+                                      ("errors", "Errors", RED), ("partial", "Partial checks", BLUE),
+                                      ("skipped", "Skipped checks", "#a6adc8"), ("not_applicable", "N/A", "#a6adc8")):
                 stats.append(f"{tr(title)} {report['summary'][key]}   ", style=f"bold {color}")
             yield Static(stats, id="stats")
         with Horizontal(id="searchbar"):

@@ -2,7 +2,7 @@
 
 **交付 Python 项目前，先查出换台电脑后可能出错的地方。**
 
-[English](README.md) · Python 3.10 及以上 · [下载 v0.3.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.0)
+[English](README.md) · Python 3.10 及以上 · [下载 v0.3.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.1)
 
 项目在 Windows 上运行正常，部署到 Linux 服务器还缺什么？在项目目录里运行下面的命令，无需执行项目代码。
 
@@ -26,13 +26,13 @@ app.py
 在虚拟环境中安装发行版，然后检查当前项目。
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.3.0/pyhandoff-0.3.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.3.1/pyhandoff-0.3.1-py3-none-any.whl
 pyhandoff check . -v --lang zh
 ```
 
 从本地源码安装时，在 PyHandoff 源码目录运行 `python -m pip install .`。直接运行 `pyhandoff` 可交互输入路径。Git 检查会调用本机的 Git。
 
-## DeepScan · 0.3.0
+## DeepScan · 0.3.1
 
 现在可以单独检查脚本、笔记本，也可以扫描整个项目。在终端使用 `--browse`，按文件名或规则编号定位问题。
 
@@ -92,6 +92,14 @@ JSON 格式第 1 版包含工具版本、项目名、文件、依赖、资源、
 | 130 | 用户取消 |
 
 个别源码解析失败时仍会输出其他文件的结果。输入或输出失败时可能只向标准错误流写入诊断信息。
+
+### 0.3.1 的检查状态
+
+每条规则单独报告。原先的 PH101/103 和 PH201/202 各自拆开，PARSE 显示源码解析结果。JSON 中 `severity` 表示 WARN、ERROR 或空值，`coverage` 表示 COMPLETE、PARTIAL、SKIP 或 N/A。发现问题时 `status` 优先显示严重程度。一条规则可同时有警告且仅部分完成，因此摘要中的警告条数与部分完成的规则数不能直接相加。
+
+`-v` 显示已检查对象及未确定数量。JSON 中 `inspected` 的单位见 `unit`，`analyzed_files` 记录已分析的文件数，`unresolved` 和 `reasons` 记录未确定项及原因。SKIP 表示条件不足，N/A 表示没有适用对象。运行时生成的代码单独提示，无法读取的源码仍可能影响多条规则。
+
+按扫描根目录下的相对路径区分依赖。仅在示例、工具、测试、文档和基准测试中出现的未声明依赖列入 `auxiliary_dependencies`，不单独触发严格模式失败。核心代码也使用时仍检查 PH101/PH103。目录命名只能辅助判断，使用非标准布局时请核对 `dependency_usage` 中的引用文件。
 
 ### 大项目扫描与目录浏览
 

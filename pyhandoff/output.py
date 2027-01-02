@@ -43,6 +43,8 @@ STATUS_STYLES = {
     "WARN": "warning",
     "ERROR": "error",
     "SKIP": "skip",
+    "PARTIAL": "info",
+    "N/A": "muted",
     "FOUND": "success",
     "TRACKED": "success",
     "DECLARED": "success",
@@ -255,7 +257,20 @@ def print_overview(report, verbose=False, tree=None):
 # Inspection results
 # ============================================================
 
-def print_inspection_results(report):
+def coverage_detail(check):
+    parts = [f'{check["inspected"]} {tr(check["unit"])}']
+    if check["unresolved"]:
+        parts.append(f'{tr("Unresolved")} {check["unresolved"]}')
+    return " · ".join(parts)
+
+
+def auxiliary_note(item):
+    refs = item["references"]
+    scopes = ", ".join(sorted({tr(r["scope"]) for r in refs}))
+    return f'{item["module"]} [{scopes}]  {refs[0]["file"]}'
+
+
+def print_inspection_results(report, verbose=False):
 
     heading(tr("Inspection Results"))
 
@@ -264,7 +279,7 @@ def print_inspection_results(report):
     )
 
     table.add_column(
-        width=7,
+        width=9,
         no_wrap=True
     )
 
@@ -298,12 +313,12 @@ def print_inspection_results(report):
             style="normal"
         )
 
-        if check["incomplete"]:
-
-            title.append(
-                tr(" (incomplete)"),
-                style="muted"
-            )
+        if check["coverage"] == "PARTIAL" and status != "PARTIAL":
+            title.append(" · " + tr("PARTIAL"), style="info")
+        if verbose and check["coverage"] not in {"SKIP", "N/A"}:
+            title.append("\n" + coverage_detail(check), style="muted")
+        elif check["unresolved"]:
+            title.append(f' · {tr("Unresolved")} {check["unresolved"]}', style="muted")
 
         count = check["count"]
 
@@ -569,7 +584,8 @@ def print_verbose_details(report):
         )
 
     for module, status in dependency_report["results"].items():
-
+        if module not in dependency_report["core"]:
+            continue
         print_value(
             module,
             status,
@@ -667,6 +683,10 @@ def print_verbose_details(report):
 def diagnostic_messages(report, verbose=False):
 
     messages = []
+    auxiliary = report["dependency_report"]["auxiliary"]
+    if auxiliary:
+        messages.append(tr("Review auxiliary dependencies separately"))
+        messages.extend(auxiliary_note(item) for item in auxiliary)
     dynamic = report["dynamic"]
     labels = {
         "RUNTIME_CODE": "Runtime code was not executed or inspected",
@@ -794,7 +814,7 @@ def print_summary(report, elapsed):
     )
 
     table.add_column(
-        width=8,
+        width=9,
         no_wrap=True
     )
 
@@ -811,7 +831,9 @@ def print_summary(report, elapsed):
         ("PASS", tr("Passed checks"), summary["passed"]),
         ("WARN", tr("Warnings"), summary["warnings"]),
         ("ERROR", tr("Errors"), summary["errors"]),
+        ("PARTIAL", tr("Partial checks"), summary["partial"]),
         ("SKIP", tr("Skipped checks"), summary["skipped"]),
+        ("N/A", tr("Not applicable"), summary["not_applicable"]),
     ]
 
     for label, title, count in rows:
@@ -922,7 +944,7 @@ def print_quiet(report):
     console.print()
 
     console.print(
-        tr("{warnings} warnings, {errors} errors, {skipped} skipped checks.").format(**summary),
+        tr("{warnings} warnings, {errors} errors, {partial} partial, {skipped} skipped, {not_applicable} N/A.").format(**summary),
         style="normal"
     )
 
@@ -964,7 +986,7 @@ def render_report(
     separator()
 
     # Inspection results
-    print_inspection_results(report)
+    print_inspection_results(report, verbose)
 
     # Diagnostics
     print_diagnostics(report, verbose)

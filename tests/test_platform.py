@@ -95,6 +95,7 @@ class PlatformTests(TestCase):
                 self.assertEqual(cli.main(), 2)
                 report = render.call_args.args[0]
                 checks = {c["rule"]: c for c in report["checks"]}
-                self.assertEqual(checks["PH402"]["status"], "SKIP")
+                self.assertEqual(checks["PH402"]["status"], "PARTIAL")
+                self.assertEqual(checks["PARSE"]["status"], "ERROR")
                 self.assertTrue(checks["PH401"]["incomplete"])
                 self.assertEqual(checks["PH401"]["status"], "WARN")

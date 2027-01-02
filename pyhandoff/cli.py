@@ -1,5 +1,6 @@
 from .rules.environment import check_environment
 from contextlib import nullcontext
+from collections import Counter
 from .progress import LineProgress, ScanProgress
 from .project_tree import LARGE_PROJECT, ProjectTree
 
@@ -248,6 +249,7 @@ def main():
 
             # Analyze Python files
             dynamic = []
+            metrics = Counter()
             local_modules = get_local_modules(project_path, python_files)
             if single_file:
                 local_modules.update(sibling_modules(project_path))
@@ -262,7 +264,7 @@ def main():
                 project_path,
                 python_files,
                 local_modules,
-                target=args.target, dynamic=dynamic, progress=progress,
+                target=args.target, dynamic=dynamic, progress=progress, metrics=metrics,
             )
 
             if progress is not None:
@@ -306,7 +308,7 @@ def main():
                 errors=errors,
                 environment_report=environment_report,
                 platform_issues=platform_issues,
-                dynamic=dynamic,
+                dynamic=dynamic, metrics=metrics,
                 target=args.target,
             )
 

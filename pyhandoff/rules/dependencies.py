@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from packaging.utils import canonicalize_name
 
 from ..config import IMPORT_PACKAGE_MAP, PACKAGE_ALTERNATIVES
@@ -26,6 +28,37 @@ def resolve_package_name(module):
     )
 
     return canonicalize_name(package_name)
+
+
+AUXILIARY_DIRS = {
+    "example": "examples", "examples": "examples", "demo": "examples", "demos": "examples",
+    "tools": "tools", "doc": "docs", "docs": "docs",
+    "benchmarks": "benchmarks", "benchmark": "benchmarks",
+}
+
+
+def dependency_scope(file):
+    """Classify relative source paths, keeping ordinary package submodules in core."""
+    path = Path(file)
+    dirs = [part.casefold() for part in path.parts[:-1]]
+    stem = path.stem.casefold()
+    if dirs and dirs[0] in AUXILIARY_DIRS:
+        return AUXILIARY_DIRS[dirs[0]]
+    if (any(part in {"tests", "test"} for part in dirs) or stem == "conftest"
+            or stem.startswith("test_") or stem.endswith("_test")):
+        return "tests"
+    return "core"
+
+
+def dependency_usage(modules, project_imports):
+    usage = {name: [] for name in sorted(modules)}
+    for file, imports in project_imports.items():
+        scope = dependency_scope(file)
+        for module in modules.intersection(imports):
+            usage[module].append({"file": file, "line": None, "scope": scope})
+    for refs in usage.values():
+        refs.sort(key=lambda r: (r["scope"] != "core", str(r["file"]).casefold()))
+    return usage
 
 
 # ============================================================

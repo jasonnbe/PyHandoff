@@ -1,12 +1,13 @@
 from collections import Counter
 
 from .rules.platform import PLATFORM_RULES
+from .check_status import check_results
 
 from .rules.dependencies import (
     find_dependency_files,
     load_dependencies,
     compare_dependencies,
-    find_module_usage,
+    dependency_usage,
 )
 
 
@@ -15,6 +16,7 @@ from .rules.dependencies import (
 # ============================================================
 
 RULE_NAMES = {
+    "PARSE": "Source parsing",
     "PH001": "Absolute paths",
     "PH003": "Working directory",
     "PH004": "Missing resources",
@@ -72,88 +74,31 @@ def collect_dependencies(
 ):
 
     third_party = dependencies["third_party"]
-
     files = find_dependency_files(project_path)
-
-    issues = []
+    usage = dependency_usage(third_party, project_imports)
+    core = {name for name, refs in usage.items() if not refs or refs[0]["scope"] == "core"}
     diagnostics = []
+    issues = []
     results = {}
-
     complete = True
+    if files and third_party:
+        declared, complete = load_dependencies(files, diagnostics)
+        results = compare_dependencies(third_party, declared, complete)
+        for module in sorted(core):
+            if results[module] == "UNDECLARED":
+                refs = usage[module]
+                issues.append(create_issue("PH101", refs[0]["file"] if refs else None,
+                                           None, module, references=refs))
+    elif core:
+        issues.append(create_issue("PH103", None, None, ", ".join(sorted(core))))
 
-    # No third-party dependencies
-    if not third_party:
-
-        return {
-            "files": files,
-            "results": results,
-            "issues": issues,
-            "complete": True,
-            "diagnostics": diagnostics,
-        }
-
-    # PH103 - Missing dependency declaration file
-    if not files:
-
-        issues.append(
-            create_issue(
-                rule="PH103",
-                file=None,
-                line=None,
-                detail=", ".join(sorted(third_party)),
-            )
-        )
-
-        return {
-            "files": files,
-            "results": results,
-            "issues": issues,
-            "complete": True,
-            "diagnostics": diagnostics,
-        }
-
-    declared, complete = load_dependencies(files, diagnostics)
-
-    # Compare dependencies
-    results = compare_dependencies(
-        third_party,
-        declared,
-        complete,
-    )
-
-    # PH101 - Undeclared dependencies
-    for module, status in results.items():
-
-        if status != "UNDECLARED":
-            continue
-
-        used_files = find_module_usage(
-            module,
-            project_imports,
-        )
-
-        issues.append(
-            create_issue(
-                rule="PH101",
-                file=used_files[0] if used_files else None,
-                line=None,
-                detail=module,
-                references=[
-                    {
-                        "file": file,
-                        "line": None,
-                    }
-                    for file in used_files
-                ],
-            )
-        )
-
+    auxiliary = [
+        {"module": name, "status": results.get(name, "NO_FILE"), "references": usage[name]}
+        for name in sorted(third_party - core) if results.get(name) != "DECLARED"
+    ]
     return {
-        "files": files,
-        "results": results,
-        "issues": issues,
-        "complete": complete,
-        "diagnostics": diagnostics,
+        "files": files, "results": results, "issues": issues, "complete": complete,
+        "diagnostics": diagnostics, "usage": usage, "core": core, "auxiliary": auxiliary,
     }
 
 
@@ -174,6 +119,7 @@ def build_report(
     platform_issues=(),
     target="all",
     dynamic=(),
+    metrics=None,
 ):
 
     issues = []
@@ -311,175 +257,15 @@ def build_report(
         for issue in issues
     )
 
-    source_incomplete = bool(errors)
-    uncertain_rules = set()
-    for item in dynamic:
-        if item["reason"] == "RUNTIME_CODE":
-            source_incomplete = True
-        elif item["reason"] == "DYNAMIC_IMPORT":
-            uncertain_rules.update(("PH101/103", "PH401", "PH402"))
-        elif item["reason"] == "DYNAMIC_COMMAND":
-            uncertain_rules.update(("PH403", "PH405", "PH501", "PH507"))
-        else:
-            uncertain_rules.update(("PH003", "PH004", "PH301", "PH302"))
-
-    resource_unverified = any(
-        item["status"] == "UNVERIFIED"
-        for item in resources
-    )
-
-    git_unverified = any(
-        item["status"] == "UNVERIFIED"
-        for item in git_report["resources"]
-    )
-
-    git_skipped = git_report["error"] is not None
-
-    environment_incomplete = (
-        not environment_report["complete"]
-    )
-
-    # ========================================================
-    # Inspection check registry
-    # ========================================================
-
-    checks = []
-
-    def add_check(
-        title,
-        count,
-        rule,
-        skipped=False,
-        incomplete=False,
-    ):
-
-        incomplete = incomplete or rule in uncertain_rules
-        if skipped:
-            status = "SKIP"
-
-        elif count > 0:
-            status = "WARN"
-
-        elif incomplete:
-            status = "SKIP"
-
-        else:
-            status = "PASS"
-
-        # Only append once
-        checks.append({
-            "rule": rule,
-            "title": title,
-            "status": status,
-            "count": count,
-            "incomplete": incomplete,
-        })
-
-    # ========================================================
-    # Register inspection groups
-    # ========================================================
-
-    # PH101 / PH103
-    add_check(
-        title="Dependency declarations",
-        count=counts["PH101"] + counts["PH103"],
-        rule="PH101/103",
-        incomplete=(
-            not dependency_report["complete"]
-            or source_incomplete
-        ),
-    )
-
-    # PH001
-    add_check(
-        title=RULE_NAMES["PH001"],
-        count=counts["PH001"],
-        rule="PH001",
-        incomplete=source_incomplete,
-    )
-
-    # PH003
-    add_check(
-        title=RULE_NAMES["PH003"],
-        count=counts["PH003"],
-        rule="PH003",
-        incomplete=(
-            source_incomplete
-            or resource_unverified
-        ),
-    )
-
-    # PH004
-    add_check(
-        title=RULE_NAMES["PH004"],
-        count=counts["PH004"],
-        rule="PH004",
-        incomplete=(
-            source_incomplete
-            or resource_unverified
-        ),
-    )
-
-    # PH201 / PH202
-    add_check(
-        title="Environment configuration",
-        count=counts["PH201"] + counts["PH202"],
-        rule="PH201/202",
-        incomplete=(
-            source_incomplete
-            or environment_incomplete
-        ),
-    )
-
-    # PH301 / PH302
-    for rule in ("PH301", "PH302"):
-
-        add_check(
-            title=RULE_NAMES[rule],
-            count=counts[rule],
-            rule=rule,
-            skipped=git_skipped,
-            incomplete=(
-                source_incomplete
-                or git_unverified
-            ),
-        )
-
-    # PH401 / PH402 / PH403 / PH405 / PH407
-    for rule, title in PLATFORM_RULES.items():
-        add_check(title, counts[rule], rule, incomplete=source_incomplete)
-
-    for rule in ("PH501", "PH507"):
-        add_check(RULE_NAMES[rule], counts[rule], rule, incomplete=source_incomplete)
-
-    # ========================================================
-    # Summary statistics
-    # ========================================================
-
-    warnings = sum(
-        issue["severity"] == "warning"
-        for issue in issues
-    )
-
-    error_count = sum(
-        issue["severity"] == "error"
-        for issue in issues
-    )
-
-    passed = sum(
-        check["status"] == "PASS"
-        for check in checks
-    )
-
-    skipped = sum(
-        check["status"] == "SKIP"
-        for check in checks
-    )
-
-    incomplete = any(
-        check["incomplete"]
-        for check in checks
-    )
+    checks = check_results(RULE_NAMES, issues, len(project_imports), errors, dynamic,
+                           resources, git_report, dependency_report, environment_report, metrics)
+    severities = Counter(issue["severity"] for issue in issues)
+    warnings, error_count = severities["warning"], severities["error"]
+    statuses = Counter(check["status"] for check in checks)
+    passed, skipped = statuses["PASS"], statuses["SKIP"]
+    partial = sum(check["coverage"] == "PARTIAL" for check in checks)
+    runtime_calls = sum(item["reason"] == "RUNTIME_CODE" for item in dynamic)
+    incomplete = bool(partial or skipped or runtime_calls or error_count)
 
     # ========================================================
     # Final status
@@ -524,6 +310,10 @@ def build_report(
 
         "summary": {
             "passed": passed,
+            "partial": partial,
+            "not_applicable": statuses["N/A"],
+            "runtime_calls": runtime_calls,
+            "auxiliary_dependencies": len(dependency_report["auxiliary"]),
             "warnings": warnings,
             "errors": error_count,
             "skipped": skipped,

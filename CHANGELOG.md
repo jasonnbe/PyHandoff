@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1 · DeepScan](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.1)
+
+- Track rule coverage and severity separately. Split PH101/103 and PH201/202 and add a PARSE row. Consumers of checks should handle PARTIAL and N/A.
+- Report dependencies used only in examples, tests, tools, docs and benchmarks separately from core PH101 and PH103 warnings.
+- Keep opaque runtime calls in diagnostics without marking every static rule incomplete.
+
 ## [0.3.0 · DeepScan](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.0)
 
 - Search paths and rule IDs, toggle the original report with Q, and load a saved text report via --reference. Keep the final progress line in PyCharm Run.

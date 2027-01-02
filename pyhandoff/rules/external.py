@@ -104,12 +104,15 @@ def program_name(text):
     return program
 
 
-def inspect_external(tree, file_path, resolver, target="all", reach=None, dynamic=None):
+def inspect_external(tree, file_path, resolver, target="all", reach=None, dynamic=None, metrics=None):
     reach = reach or Reachability(tree, resolver, target)
     issues = []
     for node, context in reach.nodes.items():
         if not isinstance(node, ast.Call) or not context.systems:
             continue
+        if metrics is not None and (resolver.function_name(node) in COMMAND_CALLS
+                                    or resolver.function_name(node) == "shutil.which"):
+            metrics["commands"] += 1
         text = command_path(node, resolver, dynamic, file_path)
         if not text:
             continue

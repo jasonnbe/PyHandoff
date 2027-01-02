@@ -104,7 +104,7 @@ def get_requirement_type(default_node):
 # Identify environment variables in reachable expressions.
 # ============================================================
 
-def inspect_environment(tree, file_path, reach=None):
+def inspect_environment(tree, file_path, reach=None, metrics=None):
     resolver = reach.resolver if reach else Resolver(tree, file_path)
     variables = []
     for node in ast.walk(tree):
@@ -125,6 +125,8 @@ def inspect_environment(tree, file_path, reach=None):
         else:
             continue
         name = resolver.resolve(key)
+        if metrics is not None and key and not name and not isinstance(key, ast.Constant):
+            metrics["unknown_keys"] += 1
         if not name or name.kind != "str" or not name.text or name.text in SYSTEM_ENV_VARIABLES:
             continue
         if "=" in name.text or "\x00" in name.text:

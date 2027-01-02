@@ -1,5 +1,6 @@
 from .rules.environment import inspect_environment
 import ast
+from collections import Counter
 import sys
 import tokenize
 
@@ -76,7 +77,7 @@ def tracked(items, label, progress):
         progress.update(label, total, total, None)
 
 
-def analyze_project(project_path, python_files, local_modules=None, target="all", dynamic=None, progress=None):
+def analyze_project(project_path, python_files, local_modules=None, target="all", dynamic=None, progress=None, metrics=None):
 
     if local_modules is None:
         python_files = list(python_files)
@@ -108,6 +109,7 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
             resolver = Resolver(tree, relative_path, target=target, project=index)
             reach = Reachability(tree, resolver, target, local_modules)
             pending = []
+            measured = Counter() if metrics is not None else None
             imports = extract_imports(tree, reach, resolver, pending, relative_path)
             if relative_path.as_posix() == "setup.py":
                 imports.discard("setuptools")
@@ -117,7 +119,7 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
                 tree,
                 relative_path,
                 resolver,
-                reach,
+                reach, metrics=measured,
             )
 
             # PH003 / PH004 - Resources
@@ -134,13 +136,13 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
             file_environment = inspect_environment(
                 tree,
                 relative_path,
-                reach,
+                reach, metrics=measured,
             )
 
             file_platform = inspect_platform(
                 tree, relative_path, local_modules, resolver=resolver, reach=reach
             )
-            file_platform.extend(inspect_external(tree, relative_path, resolver, reach=reach, dynamic=pending))
+            file_platform.extend(inspect_external(tree, relative_path, resolver, reach=reach, dynamic=pending, metrics=measured))
 
         except (
             SyntaxError,
@@ -162,6 +164,8 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
                     if item["line"] in tree.cells:
                         item["cell"], item["cell_line"] = tree.cells[item["line"]]
 
+        if metrics is not None:
+            metrics.update(measured)
         if dynamic is not None:
             dynamic_calls.extend(sorted(pending, key=lambda item: item["line"]))
         # Save analysis results
