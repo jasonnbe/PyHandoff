@@ -23,6 +23,7 @@ RULE_NAMES = {
     "PH001": "Absolute paths",
     "PH003": "Working directory",
     "PH004": "Missing resources",
+    "PH006": "Missing input directory",
     "PH008": "Resources outside project",
     "PH009": "Filename case mismatch",
     "PH101": "Undeclared dependencies",
@@ -80,18 +81,23 @@ def collect_dependencies(
     project_path,
     dependencies,
     project_imports,
+    path_imports=None,
+    roles=None,
 ):
 
     third_party = dependencies["third_party"]
     files = find_dependency_files(project_path)
-    usage = dependency_usage(third_party, project_imports)
+    usage = dependency_usage(third_party, project_imports, path_imports, roles)
     core = {name for name, refs in usage.items() if not refs or refs[0]["scope"] == "core"}
     diagnostics = []
     issues = []
     results = {}
     complete = True
+    constraints = {}
+    declared = set()
+    if files:
+        declared, complete = load_dependencies(files, diagnostics, constraints)
     if files and third_party:
-        declared, complete = load_dependencies(files, diagnostics)
         results = compare_dependencies(third_party, declared, complete)
         for module in sorted(core):
             if results[module] == "UNDECLARED":
@@ -107,7 +113,7 @@ def collect_dependencies(
     ]
     return {
         "files": files, "results": results, "issues": issues, "complete": complete,
-        "diagnostics": diagnostics, "usage": usage, "core": core, "auxiliary": auxiliary,
+        "declared": declared, "constraints": constraints, "diagnostics": diagnostics, "usage": usage, "core": core, "auxiliary": auxiliary,
     }
 
 
@@ -130,6 +136,8 @@ def build_report(
     dynamic=(),
     metrics=None,
     ignored=(),
+    path_imports=None,
+    roles=None,
 ):
 
     issues = []
@@ -142,10 +150,11 @@ def build_report(
         project_path,
         dependencies,
         project_imports,
+        path_imports, roles,
     )
 
     issues.extend(dependency_report["issues"])
-    roles = {p.relative_to(project_path).as_posix(): dependency_scope(p.relative_to(project_path))
+    roles = roles or {p.relative_to(project_path).as_posix(): dependency_scope(p.relative_to(project_path))
              for p in python_files}
     for name in roles:
         path = Path(name)

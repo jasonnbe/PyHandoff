@@ -36,30 +36,45 @@ class ScanCache:
         self.stats = {"reused": 0, "analyzed": len(files), "saved": False}
         self.hashes = {}
         self.entries = {}
-        self.used = set()
-        self.signature = [VERSION, 2, sys.implementation.cache_tag, target, sorted(local_modules)]
+        self.dependencies = {}
+        self.signature = [VERSION, 5, sys.implementation.cache_tag, target, sorted(local_modules)]
         for path in files:
             try:
                 self.hashes[path.relative_to(root).as_posix()] = digest(path.read_bytes())
             except OSError:
                 continue
+        if len(self.hashes) != len(files):
+            return
         try:
             old = json.loads(self.path.read_text(encoding="utf8"), object_hook=decode)
             if old["signature"] != self.signature or old["hashes"].keys() != self.hashes.keys():
                 return
-            # A change to any indexed export may affect indirect consumers.
-            used = set(old["used"])
-            if any(old["hashes"][name] != self.hashes[name] for name in used):
-                return
+            # Follow the reverse graph, including re-exports and cycles.
+            reverse = {}
+            for source, targets in old["dependencies"].items():
+                for target in targets:
+                    reverse.setdefault(target, set()).add(source)
+            stale = {key for key in self.hashes if self.hashes[key] != old["hashes"][key]}
+            stack = list(stale)
+            while stack:
+                for consumer in reverse.get(stack.pop(), ()):
+                    if consumer not in stale:
+                        stale.add(consumer)
+                        stack.append(consumer)
             self.entries = {name: result for name, result in old["entries"].items()
-                            if self.hashes[name] == old["hashes"][name] and len(result) == 7}
-            self.used = used
+                            if name in self.hashes and name not in stale and len(result) == 9}
+            self.dependencies = {name: set(deps) for name, deps in old["dependencies"].items()
+                                 if name in self.hashes and name not in stale}
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
             self.entries = {}
 
     def save(self, index):
-        self.used.update(index.modules[name][0].as_posix() for name in index.exports)
-        data = dict(signature=self.signature, hashes=self.hashes, used=self.used, entries=self.entries)
+        if len(self.hashes) != self.stats["analyzed"] + self.stats["reused"]:
+            return
+        for source, targets in index.dependencies.items():
+            self.dependencies.setdefault(source, set()).update(targets)
+        data = dict(signature=self.signature, hashes=self.hashes, dependencies=self.dependencies,
+                    entries=self.entries)
         tmp = None
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

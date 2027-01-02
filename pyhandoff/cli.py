@@ -61,6 +61,8 @@ def parse_arguments():
         "--target", choices=("all", *SYSTEMS), default="all",
         help=tr("Target operating system (default: all)"),
     )
+    parser.add_argument("--manifest", type=Path, metavar="FILE", help=tr("Write a new handoff checklist (.md or .json)"))
+    parser.add_argument("--verify-external", action="store_true", help=tr("Check local external paths for the manifest"))
     parser.add_argument("--output", type=Path, help=tr("Write a new JSON file"))
     parser.add_argument("--exclude", action="append", default=[], help=tr("Exclude a name or glob (repeatable)"))
     parser.add_argument("--no-auto-root", action="store_true",
@@ -101,6 +103,9 @@ def parse_arguments():
     parser.add_argument("--reference", type=Path, help=tr("Open a saved UTF-8 text report alongside this scan"))
     parser.add_argument("--browse", action="store_true", help=tr("Browse directories after the report"))
 
+    pst = parser.add_mutually_exclusive_group()
+    pst.add_argument("--pst", action="store_true", help=tr("Run the configured local PST1-Sol reviewer"))
+    pst.add_argument("--no-pst", action="store_true", help=tr("Skip local PST1-Sol review"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--json", action="store_true", help=tr("Print JSON only"))
 
@@ -118,7 +123,13 @@ def parse_arguments():
         help=tr("Display summary only"),
     )
 
-    return parser.parse_intermixed_args()
+    args = parser.parse_intermixed_args()
+    if args.verify_external and not args.manifest:
+        parser.error("--verify-external requires --manifest")
+    if args.manifest and (args.explain or args.manifest.suffix.lower() not in {".md", ".json"}
+                          or args.manifest == args.output):
+        parser.error("--manifest requires a separate .md or .json file and a project scan")
+    return args
 
 
 # ============================================================
@@ -181,6 +192,8 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
     dynamic = []
     metrics = Counter()
     syntax = {}
+    path_imports = {}
+    guards = set()
     local_modules = get_local_modules(project_path, python_files)
     if single_file:
         local_modules.update(sibling_modules(project_path))
@@ -200,6 +213,7 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
         python_files,
         local_modules,
         target=target, dynamic=dynamic, progress=progress, metrics=metrics, cache=cache, syntax=syntax,
+        path_imports=path_imports, guards=guards,
     )
 
     if progress is not None:
@@ -220,9 +234,11 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
     check_spelling(project_path, resources)
     git_report = inspect_git(project_path, resources, python_files, revision)
 
+    from .core.layout import layout
+    roles, entries = layout(project_path, python_files, guards)
     environment_report = check_environment(
         project_path,
-        environment_variables
+        environment_variables, single_file=single_file, roles=roles
     )
 
     if progress is not None:
@@ -241,14 +257,22 @@ def inspect_project(project_path, python_files, single_file, target, progress, r
         errors=errors,
         environment_report=environment_report,
         platform_issues=platform_issues,
-        dynamic=dynamic, metrics=metrics, ignored=ignored,
+        dynamic=dynamic, metrics=metrics, ignored=ignored, path_imports=path_imports, roles=roles,
         target=target,
     )
 
     deps = report["dependency_report"]
+    report["entry_points"] = entries
+    if report["project_type"] in {"library", "script"} and any(e["kind"] == "console" for e in entries):
+        report["project_type"] = "cli"
+    core_syntax = {p: v for p, v in syntax.items() if roles[p.as_posix()] == "core"}
     report["python_version"] = python_versions(
-        deps["files"], syntax, errors, project_path, {resolve_package_name(m) for m in deps["core"]},
+        deps["files"], core_syntax or syntax, errors, project_path, {resolve_package_name(m) for m in deps["core"]},
     )
+    if core_syntax:
+        extra = max(((v[0], p.as_posix()) for p, v in syntax.items() if p not in core_syntax and v[0]), default=None)
+        if extra:
+            report["python_version"]["auxiliary_syntax"] = dict(minimum=f"3.{extra[0]}", file=extra[1])
     if cache:
         report["incremental"] = cache.stats
     if impact:
@@ -297,7 +321,7 @@ def main():
                 args.path or "."
             )
 
-        elif args.quiet or args.json or args.output or args.strict:
+        elif args.quiet or args.json or args.output or args.manifest or args.strict:
 
             project_path = Path.cwd().resolve()
 
@@ -321,6 +345,10 @@ def main():
 
         return 130
 
+    from .pst import PROFILE, attach_review
+    prompted = not (args.command or args.output or args.manifest or args.strict or args.quiet or args.json)
+    use_pst = args.pst or (prompted and not args.no_pst and
+                          (os.environ.get("PYHANDOFF_PST_ROOT") or PROFILE.is_file()))
     start_time = perf_counter()
 
     live = console.is_terminal and not console.is_dumb_terminal
@@ -370,6 +398,10 @@ def main():
                 )
                 report["project_root"] = base.relative_to(project_path).as_posix()
                 report["root_marker"] = marker
+                if use_pst:
+                    if progress:
+                        progress.stage("Reviewing with PST1-Sol...")
+                    attach_review(report, perf_counter() - started, args.lang)
                 results.append((report, perf_counter() - started))
 
     except (OSError, ValueError) as error:
@@ -390,6 +422,15 @@ def main():
     elif args.strict and any(r["summary"]["warnings"] for r, _ in results):
         exit_code = 1
 
+    if args.manifest:
+        from .manifest import write_manifest
+        try:
+            write_manifest(args.manifest, results, args.lang, args.verify_external)
+        except (OSError, ValueError) as error:
+            print(f"[ERROR] {error}", file=sys.stderr)
+            return 2
+        if not args.json:
+            console.print(tr("Handoff checklist"), str(args.manifest), markup=False)
     if args.json or args.output:
         payload = (json_report(results[0][0], elapsed) if len(results) == 1
                    else workspace_json(project_path, results, elapsed))
@@ -404,7 +445,6 @@ def main():
             sys.stdout.write(payload)
             return exit_code
 
-    prompted = not (args.command or args.output or args.strict or args.quiet)
     terminal = live and sys.stdin is not None and sys.stdin.isatty() and console.file.isatty()
     pycharm = bool(os.environ.get("PYCHARM_HOSTED"))
     browse = not args.quiet and (args.browse or prompted)

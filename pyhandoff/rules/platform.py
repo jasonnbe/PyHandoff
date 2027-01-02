@@ -5,6 +5,7 @@ import re
 from pathlib import PureWindowsPath
 
 from ..core.resolver import Resolver
+from ..core.readers import pattern_input, MODE_READERS, DIRECTORY_READERS
 from ..core.targets import ALL, UNIX, WINDOWS, UNIX_MODULES, WINDOWS_MODULES, Reachability
 from .external import command_path
 from .resources import get_resource_argument, RESOURCE_FUNCTIONS
@@ -85,6 +86,11 @@ def implicit_encoding(node, function, resolver):
             if not value or value.kind != "str" or "b" in value.text:
                 return False
         encoding = argument(offset + 2, "encoding")
+    elif function in {"gzip.open", "bz2.open", "lzma.open", "zstandard.open"}:
+        mode = resolver.resolve(argument(1, "mode"))
+        if not mode or "t" not in mode.text:
+            return False
+        encoding = kwargs.get("encoding") if function != "gzip.open" else argument(3, "encoding")
     elif function in ("Path.read_text", "Path.write_text"):
         encoding = argument(int(function == "Path.write_text"), "encoding")
     else:
@@ -147,6 +153,9 @@ def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=N
         path = None
         if function in {"pathlib.Path", "Path"}:
             path = resolver.resolve(node)
+        elif function in DIRECTORY_READERS:
+            path = resolver.resolve(node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == DIRECTORY_READERS[function]), None))
         elif function in RESOURCE_FUNCTIONS or function == "os.startfile":
             path = resolver.resolve(get_resource_argument(node, function))
         elif isinstance(node.func, ast.Attribute):
@@ -157,7 +166,9 @@ def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=N
 
         if implicit_encoding(node, function, resolver):
             warn("PH404", f"{function}(): no explicit text encoding", ALL, likely=True)
-        if path and incompatible_filename(path.text):
+        if (path and not pattern_input(function, path.text)
+                and not (function in RESOURCE_FUNCTIONS and function not in MODE_READERS and path.text.lstrip().startswith(("{", "[", "<")))
+                and incompatible_filename(path.text)):
             warn("PH406", path.text, WINDOWS)
         if function in {"os.startfile", "pathlib.Path", "Path"} and node.args:
             executable(literal(node.args[0]))

@@ -25,6 +25,36 @@
         "project_root": {"type": "string"},
         "root_marker": {"type": ["string", "null"]},
         "project_type": {"type": "string"},
+        "entry_points": {"type": "array", "items": {
+          "type": "object", "required": ["kind", "name", "file"],
+          "properties": {
+            "kind": {"enum": ["script", "module", "console"]},
+            "name": {"type": "string"}, "file": {"type": ["string", "null"]}
+          }
+        }},
+        "auxiliary_environment": {"type": "object"},
+        "resources": {"type": "array", "items": {
+          "type": "object",
+          "required": ["resource", "status"],
+          "properties": {
+            "resource": {"type": "string"},
+            "status": {"type": "string"},
+            "kind": {"enum": ["file", "directory"]}
+          }
+        }},
+        "pst": {
+          "type": "object",
+          "oneOf": [{"required": ["model", "findings", "statuses"]}, {"required": ["error"]}],
+          "properties": {
+            "model": {"type": "string"},
+            "error": {"type": "string"},
+            "statuses": {"type": "object"},
+            "findings": {"type": "array", "items": {
+              "type": "object", "required": ["issue_index", "status"],
+              "properties": {"issue_index": {"type": "integer", "minimum": 0}, "status": {"type": "string"}}
+            }}
+          }
+        },
         "python_version": {
           "type": "object",
           "required": ["minimum", "upper_bound", "declared", "syntax_minimum", "environment", "conflict", "incomplete"],

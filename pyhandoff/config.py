@@ -1,4 +1,4 @@
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 AUTHOR = "Jasonnbe"
 
@@ -25,6 +25,9 @@ IGNORE_DIRS = {
 
 # Import name to distribution name mapping
 IMPORT_PACKAGE_MAP = {
+    "pdfminer": "pdfminer.six", "odf": "odfpy",
+    "serial_asyncio": "pyserial-asyncio",
+    "skbuild": "scikit-build",
     "PIL": "pillow",
     "yaml": "pyyaml",
     "sklearn": "scikit-learn",

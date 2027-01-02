@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import PurePath, PurePosixPath
 
 from .aliases import import_bindings, qualified_name
-from .targets import SYSTEMS, evaluate
+from .targets import SYSTEMS, SourceVisitor, evaluate
 
 
 IMPORT_CALLS = {"__import__", "importlib.import_module", "builtins.__import__"}
@@ -88,15 +88,18 @@ def join(parts, kind):
     return combine(text, used, kind)
 
 
-class LocalNames(ast.NodeVisitor):
+class LocalNames(SourceVisitor):
     """Python treats a binding anywhere in the function as local throughout it."""
     def __init__(self):
         self.bound = set()
         self.external = set()
 
-    def visit_Name(self, node):
-        if not isinstance(node.ctx, ast.Load):
-            self.bound.add(node.id)
+    def visit(self, node):
+        if isinstance(node, ast.Name):
+            if not isinstance(node.ctx, ast.Load):
+                self.bound.add(node.id)
+        elif not isinstance(node, (ast.Constant, ast.expr_context, ast.operator, ast.cmpop)):
+            super().visit(node)
 
     def visit_Import(self, node):
         self.bound.update(name for name, _ in import_bindings(node))
@@ -124,7 +127,7 @@ class LocalNames(ast.NodeVisitor):
     visit_Nonlocal = visit_Global
 
 
-class Resolver(ast.NodeVisitor):
+class Resolver(SourceVisitor):
     """Index expressions once per file. Unknowns are never executed or guessed."""
 
     def __init__(self, tree, file_path, target="all", project=None, *, indexing=False):
@@ -191,6 +194,9 @@ class Resolver(ast.NodeVisitor):
             return
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             binding = self.bindings.get(node.id)
+            if binding is None:
+                self.names[node] = "" if node.id in self.bindings else node.id
+                return
             if isinstance(binding, (ast.List, ast.Tuple)):
                 self.argument_heads[node] = binding.elts[0]
             elif binding in self.prefixes:
@@ -238,6 +244,8 @@ class Resolver(ast.NodeVisitor):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.value in self.choices:
                 children.append(node.func.value)
+        if isinstance(node, ast.Call):
+            children.extend(kw.value for kw in node.keywords if kw.value in self.choices)
         if len(children) != 1:
             return
         child = children[0]
@@ -254,7 +262,7 @@ class Resolver(ast.NodeVisitor):
             self.choices[node] = result
 
     def expression(self, node):
-        if self.project and isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+        if self.project and isinstance(node, (ast.Name, ast.Attribute)) and "." in self.names.get(node, ""):
             root = node
             while isinstance(root, ast.Attribute):
                 root = root.value
@@ -286,6 +294,8 @@ class Resolver(ast.NodeVisitor):
                 _, symbol, scope = member
                 container = scope.bindings.get(symbol)
                 key = self.resolve(node.slice)
+                if isinstance(container, ast.Dict) and key is None:
+                    return alternatives((scope.inferred(v) for v in container.values), "SELECTION")
                 if isinstance(container, ast.Dict) and key:
                     for k, v in reversed(list(zip(container.keys, container.values))):
                         known = scope.resolve(k)
@@ -447,6 +457,13 @@ class Resolver(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute):
             base = self.resolve(node.func.value)
             if base and base.kind == "str" and not base.anchored:
+                if node.func.attr == "replace" and len(node.args) == 2:
+                    old, new = map(self.resolve, node.args)
+                    if (old and new and old.kind == new.kind == "str"
+                            and not old.anchored and not new.anchored and old.text):
+                        size = len(base.text) + base.text.count(old.text) * (len(new.text) - len(old.text))
+                        if size <= MAX_LENGTH:
+                            return combine(base.text.replace(old.text, new.text), [base, old, new])
                 if not node.args and node.func.attr in {"lower", "upper", "strip"}:
                     return combine(getattr(base.text, node.func.attr)(), [base])
                 if node.func.attr == "join" and len(node.args) == 1:
@@ -457,6 +474,22 @@ class Resolver(ast.NodeVisitor):
                         items = [self.resolve(e) for e in seq.elts]
                         if all(i and i.kind == "str" and not i.anchored for i in items):
                             return combine(base.text.join(i.text for i in items), [base, *items])
+        # Expand only bounded, immutable-at-this-point path components.
+        if name in PATH_TYPES or name == "os.path.join":
+            parts = []
+            for arg in node.args:
+                if isinstance(arg, ast.Starred):
+                    seq = arg.value
+                    if isinstance(seq, ast.Name):
+                        seq = self.bindings.get(seq.id)
+                    if not isinstance(seq, (ast.Tuple, ast.List)) or len(seq.elts) > 64:
+                        return None
+                    parts.extend(self.resolve(item) for item in seq.elts)
+                else:
+                    parts.append(self.resolve(arg))
+                if len(parts) > 64:
+                    return None
+            return join(parts, "path" if name in PATH_TYPES else "str")
         parts = [self.resolve(arg) for arg in node.args]
         if not all(parts):
             return None
@@ -468,10 +501,6 @@ class Resolver(ast.NodeVisitor):
             if package and package[0].stem == "__init__":
                 return Value(package[0].parent.as_posix(), "path", anchored=True,
                              origins=((name, node.lineno),))
-        if name in PATH_TYPES:
-            return join(parts, "path")
-        if name == "os.path.join":
-            return join(parts, "str")
         if len(parts) == 1:
             base = parts[0]
             if name in {"os.path.basename", "os.path.normpath"} and base.kind != "number":

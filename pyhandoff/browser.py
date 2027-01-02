@@ -129,6 +129,10 @@ def report_pages(report, elapsed):
             if location(ref) != location(issue):
                 issues.append("↳ " + location(ref) + "\n", style="#a6adc8")
         issues.append("\n")
+    if "pst" in report:
+        from .pst import advisory_lines
+        for line in advisory_lines(report):
+            issues.append(line + "\n", style=BLUE)
     return (checks, issues or Text(tr("No issues")), data, notes or Text(tr("No diagnostics")))
 
 

@@ -5,6 +5,7 @@ ADVICE = {
     "PH001": ("Replace machine-specific paths with project-relative paths.", "把硬编码绝对路径改为相对工程的路径。"),
     "PH003": ("Anchor reads to the module directory using __file__.", "用 __file__ 定位模块目录，避免依赖启动位置。"),
     "PH004": ("Check the resource path and include the missing file.", "核对读取路径并补齐缺失文件。"),
+    "PH006": ("Check the input directory and include the dataset or create the directory before reading it.", "检查输入目录，交付所需数据集，或在读取前创建目录。"),
     "PH008": ("A relative read escapes the project. Bundle the file or document its location.", "相对路径指向工程外。把资源放入工程，或说明外部文件位置。"),
     "PH009": ("Match each directory and filename exactly for case-sensitive filesystems.", "逐级统一目录和文件名大小写，避免在区分大小写的系统上读取失败。"),
     "PH101": ("Declare the distribution providing this import.", "确认提供该模块的发行包并声明依赖。"),

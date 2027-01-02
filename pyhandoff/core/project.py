@@ -33,6 +33,8 @@ class ProjectIndex:
 
     def __init__(self, trees, target, loader=None):
         self.loader = loader
+        self.consumer = None
+        self.dependencies = {}
         self.target = target
         self.modules = {}
         self.exports = {}
@@ -47,13 +49,20 @@ class ProjectIndex:
 
     def member(self, name):
         module, _, symbol = name.rpartition(".")
-        if not self.modules.get(module) or module in self.active or len(self.active) >= 16:
+        if not self.modules.get(module):
+            return None
+        path, tree = self.modules[module]
+        previous = self.consumer
+        if previous and previous != path:
+            self.dependencies.setdefault(previous.as_posix(), set()).add(path.as_posix())
+        if module in self.active or len(self.active) >= 16:
             return None
         if module not in self.exports:
-            path, tree = self.modules[module]
             if tree is None:
                 tree = self.loader(path)
             self.active.add(module)
+            if previous:
+                self.consumer = path
             try:
                 # Index helper signatures and bodies without traversing uncalled functions.
                 body = [n for n in tree.body if not isinstance(
@@ -66,6 +75,7 @@ class ProjectIndex:
                     if isinstance(value, (Value, Alternatives)) and key != "__file__"
                 }
             finally:
+                self.consumer = previous
                 self.active.remove(module)
         return module, symbol, self.scopes[module]
 

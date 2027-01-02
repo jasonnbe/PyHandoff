@@ -76,6 +76,46 @@ register("starlette.responses", "FileResponse", "path")
 register("aiofiles", "open", "file")
 register("anyio", "open_file", "file")
 
+# Additional document, dataset, model, media and archive readers.
+register("pandas", "read_spss", "path")
+register("pandas", "ExcelFile", "path_or_buffer")
+register("polars", "read_ipc_stream read_avro read_ods read_csv_batched", "source")
+register("pyarrow.json", "read_json", "input_file")
+register("pyarrow.orc", "ORCFile read_table", "source")
+register("scipy.io", "whosmat", "file_name")
+register("scipy.io.arff", "loadarff", "f")
+register("skimage.io", "imread_collection", "load_pattern")
+register("torch", "serialization.load", "f")
+register("safetensors", "safe_open", "filename")
+register("tensorflow.lite", "Interpreter", "model_path")
+register("tensorflow.keras.utils", "load_img", "path")
+register("keras.utils", "load_img", "path")
+register("keras.preprocessing.image", "load_img", "path")
+register("cv2", "CascadeClassifier", "filename")
+register("cv2.dnn", "readNetFromTensorflow readNetFromCaffe readNetFromDarknet", "model prototxt cfgFile")
+register("soundfile", "SoundFile", "file")
+register("moviepy", "VideoFileClip AudioFileClip", "filename")
+register("moviepy.editor", "VideoFileClip AudioFileClip", "filename")
+register("pygame", "image.load_extended", "file")
+register("pypdfium2", "PdfDocument", "input")
+register("pdfminer.high_level", "extract_text extract_pages", "pdf_file")
+register("pdf2image", "convert_from_path", "pdf_path")
+register("odf.opendocument", "load", "odffile")
+register("xml.dom.pulldom", "parse", "stream_or_string")
+register("xml.etree.ElementTree", "iterparse", "source")
+register("lxml.etree", "iterparse", "source")
+register("runpy", "run_path", "path_name")
+register("logging.config", "fileConfig", "fname")
+register("zipfile", "PyZipFile", "file")
+register("py7zr", "SevenZipFile", "file")
+register("rarfile", "RarFile", "file")
+register("lzma", "LZMAFile", "filename")
+register("bz2", "BZ2File", "filename")
+register("gzip", "GzipFile", "filename")
+register("zstandard", "open", "filename")
+register("pyarrow", "memory_map", "path")
+register("fileinput", "input FileInput", "files")
+
 # Familiar shorthand retained for snippets without an import statement.
 for alias, module in (("np", "numpy"), ("pd", "pandas"), ("pl", "polars")):
     for key, keys in list(READERS.items()):
@@ -85,5 +125,21 @@ for alias, module in (("np", "numpy"), ("pd", "pandas"), ("pl", "polars")):
 MODE_READERS = {
     "open", "io.open", "builtins.open", "codecs.open", "aiofiles.open", "anyio.open_file",
     "gzip.open", "bz2.open", "lzma.open", "wave.open", "zipfile.ZipFile", "tarfile.open",
-    "tarfile.TarFile.open", "h5py.File",
+    "tarfile.TarFile.open", "h5py.File", "soundfile.SoundFile", "zipfile.PyZipFile",
+    "py7zr.SevenZipFile", "rarfile.RarFile", "lzma.LZMAFile", "bz2.BZ2File",
+    "gzip.GzipFile", "zstandard.open", "pyarrow.memory_map",
 }
+
+DIRECTORY_READERS = {
+    "os.listdir": "path", "os.scandir": "path", "shutil.copytree": "src",
+    "tensorflow.saved_model.load": "export_dir", "tf.saved_model.load": "export_dir",
+    "tensorflow.keras.utils.image_dataset_from_directory": "directory",
+    "keras.utils.image_dataset_from_directory": "directory",
+}
+GLOB_READERS = {name for name in READERS if name.startswith(("polars.", "pl."))}
+GLOB_READERS.add("skimage.io.imread_collection")
+
+
+def pattern_input(function, text):
+    return ((function in GLOB_READERS and any(c in text for c in "*?["))
+            or (function.endswith(("read_parquet", "read_table")) and "*" in text))

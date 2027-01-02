@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 
+from .core.readers import DIRECTORY_READERS
 from .rules.dependencies import dependency_scope
 
 
@@ -21,6 +22,7 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
 
     failed = len({path for path, _ in errors})
     runtime_paths = 0
+    runtime_dirs = 0
     for item in dynamic:
         reason = item["reason"]
         if reason == "RUNTIME_CODE":
@@ -34,23 +36,31 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
             gap(("PH403", "PH405", "PH501", "PH507"), reason)
         else:
             runtime_paths += 1
-            gap(("PH003", "PH004", "PH301", "PH302", "PH406"), reason)
+            if item["function"] in DIRECTORY_READERS or item["function"] == "Path.iterdir":
+                runtime_dirs += 1
+                gap(("PH003", "PH006", "PH406"), reason)
+            else:
+                gap(("PH003", "PH004", "PH301", "PH302", "PH406"), reason)
 
     targets["PH001"] = ("expressions", metrics.get("expressions", sum(counts["PH001"].values())))
     gap(("PH001",), "UNKNOWN_EXPRESSION", metrics.get("unknown_expressions", 0))
     for item in resources:
         if item["status"] == "UNVERIFIED":
-            gap(("PH003", "PH004", "PH301", "PH302"), item["reason"] or "UNVERIFIED")
+            rules = ("PH003", "PH006") if item.get("kind") == "directory" else ("PH003", "PH004", "PH301", "PH302")
+            gap(rules, item["reason"] or "UNVERIFIED")
     for rule in ("PH008", "PH009"):
         gap((rule,), "DYNAMIC_PATH", runtime_paths)
         for item in resources:
             if item["status"] == "UNVERIFIED" and item["reason"] != "OUTSIDE_PROJECT":
                 gap((rule,), item["reason"] or "UNVERIFIED")
-    for rule in ("PH003", "PH004", "PH008", "PH009"):
+    for rule in ("PH003", "PH008", "PH009"):
         targets[rule] = ("resources", len(resources) + runtime_paths)
+    directories = sum(r.get("kind") == "directory" for r in resources) + runtime_dirs
+    targets["PH006"] = ("directories", directories)
+    targets["PH004"] = ("resources", len(resources) + runtime_paths - directories)
     for rule in ("PH301", "PH302"):
         targets[rule] = ("resources", len(git["resources"]))
-        if git["error"] and (resources or runtime_paths):
+        if git["error"] and targets["PH004"][1]:
             skipped[rule] = git["error"]
         else:
             gap((rule,), "GIT_UNVERIFIED", sum(r["status"] == "UNVERIFIED" for r in git["resources"]))
@@ -106,7 +116,7 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
         if coverage == "COMPLETE":
             rate = 100.0
         elif (coverage == "PARTIAL" and inspected and not failed
-              and rule in {"PH001", "PH003", "PH004", "PH008", "PH009"}):
+              and rule in {"PH001", "PH003", "PH004", "PH006", "PH008", "PH009"}):
             rate = round(100 * (inspected - sum(reasons.values())) / inspected, 2)
         checks.append({
             "coverage_percent": rate,

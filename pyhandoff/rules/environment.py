@@ -1,5 +1,6 @@
 import ast
 import re
+from .dependencies import dependency_scope
 
 from ..core.resolver import Resolver
 
@@ -13,6 +14,10 @@ ENV_TEMPLATE_FILES = (
     ".env.example",
     ".env.sample",
     ".env.template",
+    ".env.dist",
+    ".env.defaults",
+    "example.env",
+    "sample.env",
 )
 
 
@@ -37,6 +42,7 @@ SYSTEM_ENV_VARIABLES = {
     "LANG",
     "PWD",
     "VIRTUAL_ENV",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "PYCHARM_HOSTED",
     "PYTHONPATH",
     "PROGRAMFILES",
     "PROGRAMDATA",
@@ -104,6 +110,12 @@ def get_requirement_type(default_node):
 # Identify environment variables in reachable expressions.
 # ============================================================
 
+def has_default(node, resolver):
+    if isinstance(node, ast.Call) and resolver.function_name(node) in {"os.getenv", "os.environ.get"}:
+        _, node = extract_call_arguments(node)
+    return get_requirement_type(node) == "OPTIONAL" or bool(resolver.resolve(node))
+
+
 def inspect_environment(tree, file_path, reach=None, metrics=None):
     resolver = reach.resolver if reach else Resolver(tree, file_path)
     variables = []
@@ -116,7 +128,7 @@ def inspect_environment(tree, file_path, reach=None, metrics=None):
                 continue
             key, default = extract_call_arguments(node)
             requirement = get_requirement_type(default)
-            if resolver.resolve(default):
+            if has_default(default, resolver) or (reach and node in reach.optional_env):
                 requirement = "OPTIONAL"
         elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
             if resolver.names.get(node.value) != "os.environ":
@@ -250,19 +262,24 @@ def group_environment_variables(variables):
 # Main environment declaration inspection
 # ============================================================
 
-def check_environment(project_path, variables):
+def check_environment(project_path, variables, single_file=False, roles=None):
 
     templates = find_environment_templates(
         project_path
     )
 
-    grouped = group_environment_variables(
-        variables
-    )
+    primary, secondary = [], []
+    for item in variables:
+        path = item["file"]
+        role = roles[path.as_posix()] if roles else dependency_scope(path)
+        (primary if single_file or role == "core" else secondary).append(item)
+    grouped = group_environment_variables(primary)
+    auxiliary = group_environment_variables(secondary)
 
     report = {
         "templates": templates,
         "variables": grouped,
+        "auxiliary": auxiliary,
         "declared": set(),
         "issues": [],
         "complete": True,

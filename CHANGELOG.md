@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0 · Project Delivery](https://github.com/Jasonnbe/PyHandoff/releases/tag/v0.5.0)
+
+- Generate Markdown and JSON handoff checklists with --manifest. Compare selected inputs with a local commit, the index and the worktree. Optionally inspect external path metadata with --verify-external.
+- Detect entry points, packaged subprojects and configured pytest directories. Separate project Python estimates from auxiliary syntax and installed dependency evidence.
+- Resolve relative import candidates, expanded path arguments and cross-module asset selections. Track transitive consumers for incremental rescans.
+- Add PH006 for missing input directories. Keep guarded and newly generated file references searchable without raising missing-resource warnings.
+- Expand document, archive, data, media and model readers, text encoding checks and external process detection.
+- Separate auxiliary environment requirements and imports from explicitly supplied runtime roots. Recognize additional environment templates and simple defaults.
+- Document the optional, separately installed PST1-Sol adapter in [AI.md](AI.md). Model files and weights are distributed independently.
+
 ## [0.4.0 · Global](https://github.com/Jasonnbe/PyHandoff/releases/tag/v0.4.0)
 
 - Estimate Python compatibility from declared requirements, selected syntax features and local direct dependency metadata. Report version bounds and conflicts in the overview, browser and JSON.

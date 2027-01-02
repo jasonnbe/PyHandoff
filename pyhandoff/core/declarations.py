@@ -32,6 +32,7 @@ class Declarations:
         self.root = root.resolve()
         self.seen = set()
         self.packages = set()
+        self.constraints = {}
         self.diagnostics = []
 
     def requirements(self, entries, location):
@@ -42,7 +43,12 @@ class Declarations:
             try:
                 if not isinstance(entry, str):
                     raise InvalidRequirement()
-                self.packages.add(canonicalize_name(Requirement(entry).name))
+                req = Requirement(entry)
+                name = canonicalize_name(req.name)
+                self.packages.add(name)
+                if req.specifier:
+                    marker = f" ; {req.marker}" if req.marker else ""
+                    self.constraints.setdefault(name, set()).add(str(req.specifier) + marker)
             except (InvalidRequirement, ValueError):
                 self.diagnostics.append(f"{location}: invalid requirement")
 

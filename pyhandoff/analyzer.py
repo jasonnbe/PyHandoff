@@ -5,7 +5,8 @@ import sys
 import tokenize
 
 from .core.notebooks import parse_notebook
-from .core.project import ProjectIndex
+from .core.project import ProjectIndex, module_name
+from importlib.util import resolve_name
 from .core.targets import Reachability
 from .core.resolver import Resolver
 from .rules.paths import inspect_paths
@@ -26,8 +27,44 @@ def parse_python_file(file_path):
     )
 
 
-def extract_imports(tree, reach=None, resolver=None, dynamic=None, file_path=None):
+def relative_candidate(node, value, resolver, source):
+    """Resolve a dotted name without importing the package."""
+    if not value.startswith(".") or resolver.function_name(node) != "importlib.import_module":
+        return value
+    package = node.args[1] if len(node.args) > 1 else next(
+        (kw.value for kw in node.keywords if kw.arg == "package"), None)
+    base = resolver.resolve(package)
+    if base and base.kind == "str":
+        name = base.text
+    elif resolver.names.get(package) in {"__name__", "__package__"} and source:
+        name = module_name(source)
+        if source.stem != "__init__" and package.id == "__package__":
+            name = name.rpartition(".")[0]
+    else:
+        return ""
+    try:
+        return resolve_name(value, name)
+    except (ImportError, ValueError):
+        return ""
+
+
+def main_guard(tree):
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.If):
+            continue
+        test = stmt.test
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
+            a, b = test.left, test.comparators[0]
+            if isinstance(a, ast.Constant):
+                a, b = b, a
+            if isinstance(a, ast.Name) and a.id == "__name__" and isinstance(b, ast.Constant) and b.value == "__main__":
+                return True
+    return False
+
+
+def extract_imports(tree, reach=None, resolver=None, dynamic=None, file_path=None, injected=None):
     imports = set()
+    routed = set()
 
     for node in reach.nodes if reach else ast.walk(tree):
         if reach and not reach.reachable(node):
@@ -42,27 +79,36 @@ def extract_imports(tree, reach=None, resolver=None, dynamic=None, file_path=Non
                 dynamic.append(dict(file=file_path, line=node.lineno, function=function,
                                     reason="RUNTIME_CODE", candidates=[]))
             arg = resolver.import_argument(node)
+            if arg is None:
+                continue
             value = resolver.resolve(arg)
-            if value and value.kind == "str" and all(p.isidentifier() for p in value.text.split(".")):
-                imports.add(value.text.partition(".")[0])
-            elif not value and arg and dynamic is not None:
-                options = resolver.choices.get(arg)
-                names = [{"module": v.text} for v in options.values
-                         if v.kind == "str" and all(p.isidentifier() for p in v.text.split("."))] if options else []
+            options = resolver.choices.get(arg)
+            values = [value] if value else options.values if options else ()
+            names = []
+            for candidate in values:
+                if candidate.kind == "str":
+                    name = relative_candidate(node, candidate.text, resolver, file_path)
+                    if name and all(p.isidentifier() for p in name.split(".")):
+                        names.append({"module": name})
+            if value and names:
+                imports.add(names[0]["module"].partition(".")[0])
+            elif dynamic is not None:
                 dynamic.append(dict(file=file_path, line=node.lineno, function=function,
                                     reason="DYNAMIC_IMPORT", candidates=names))
 
+        destination = routed if reach and node in reach.path_imports else imports
         if isinstance(node, ast.Import):
-
             for alias in node.names:
-                imports.add(alias.name.split(".")[0])
+                destination.add(alias.name.split(".")[0])
 
         elif isinstance(node, ast.ImportFrom):
 
             if node.module and node.level == 0:
-                imports.add(node.module.split(".")[0])
+                destination.add(node.module.split(".")[0])
 
-    return imports
+    if injected is not None:
+        injected.update(routed - imports)
+    return imports | routed
 
 
 def tracked(items, label, progress):
@@ -77,7 +123,7 @@ def tracked(items, label, progress):
         progress.update(label, total, total, None)
 
 
-def analyze_project(project_path, python_files, local_modules=None, target="all", dynamic=None, progress=None, metrics=None, cache=None, syntax=None):
+def analyze_project(project_path, python_files, local_modules=None, target="all", dynamic=None, progress=None, metrics=None, cache=None, syntax=None, path_imports=None, guards=None):
 
     if local_modules is None:
         python_files = list(python_files)
@@ -108,9 +154,13 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
     for relative_path in tracked(trees, "Analyzing", progress):
         tree = trees[relative_path]
         if tree is None:
-            imports, paths, variables, platform, pending, measured, feature = cache.entries[relative_path.as_posix()]
+            imports, paths, variables, platform, pending, measured, feature, injected, guarded = cache.entries[relative_path.as_posix()]
+            if guards is not None and guarded:
+                guards.add(relative_path.as_posix())
             if syntax is not None:
                 syntax[relative_path] = feature
+            if injected and path_imports is not None:
+                path_imports[relative_path] = set(injected)
             project_imports[relative_path] = set(imports)
             path_issues.extend(paths)
             environment_variables.extend(variables)
@@ -121,12 +171,18 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
             cache.stats["analyzed"] -= 1
             continue
         try:
+            if cache:
+                index.consumer = relative_path
+            guarded = main_guard(tree)
+            if guarded and guards is not None:
+                guards.add(relative_path.as_posix())
             # Extract imports
             resolver = Resolver(tree, relative_path, target=target, project=index)
             reach = Reachability(tree, resolver, target, local_modules)
             pending = []
             measured = Counter() if metrics is not None else None
-            imports = extract_imports(tree, reach, resolver, pending, relative_path)
+            injected = set()
+            imports = extract_imports(tree, reach, resolver, pending, relative_path, injected)
             if relative_path.as_posix() == "setup.py":
                 imports.discard("setuptools")
 
@@ -180,6 +236,8 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
                     if item["line"] in tree.cells:
                         item["cell"], item["cell_line"] = tree.cells[item["line"]]
 
+        if injected and path_imports is not None:
+            path_imports[relative_path] = injected
         if syntax is not None:
             syntax[relative_path] = reach.syntax
         # Resource existence, cwd and candidate paths must always reflect the live filesystem.
@@ -188,7 +246,7 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
                 and not any("resource" in c for p in pending for c in p["candidates"])):
             cache.entries[relative_path.as_posix()] = (
                 imports, file_path_issues, file_environment, file_platform,
-                sorted(pending, key=lambda item: item["line"]), measured, reach.syntax)
+                sorted(pending, key=lambda item: item["line"]), measured, reach.syntax, injected, guarded)
         if metrics is not None:
             metrics.update(measured)
         if dynamic is not None:

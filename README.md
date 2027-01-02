@@ -2,12 +2,12 @@
 
 **Find out what could break on someone else’s machine before you share your Python project.**
 
-[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.4.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.4.0)
+[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.5.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.0)
 
 Your app runs on Windows. Will it run on a Linux server? From your project directory, check the target system without running your code.
 
 ```shell
-pyhandoff check . --target linux
+pyhandoff check . --target linux --manifest HANDOFF.md
 ```
 
 ### Example report
@@ -26,11 +26,27 @@ This app imports a Windows-only module on line 1, references a missing image on 
 Install the release in a virtual environment, then scan your project.
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.4.0/pyhandoff-0.4.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.0/pyhandoff-0.5.0-py3-none-any.whl
 pyhandoff check . --verbose
 ```
 
 For a local checkout, run `python -m pip install .` from the PyHandoff source directory. Run `pyhandoff` without arguments for an interactive path prompt. Git checks use the local Git executable when available.
+
+## Project delivery · 0.5.0
+
+Include HANDOFF.md with the project so recipients can prepare their environment.
+
+~~~shell
+python -m pyhandoff check . --manifest HANDOFF.md
+python -m pyhandoff check . --manifest handoff.json --incremental
+~~~
+
+The recipient checklist groups Python evidence, candidate launch commands, dependency declarations and constraints, variable names, tools, resources and unresolved inputs by project. Use Markdown for readers or the JSON projects array for automation. Use --output separately for the detailed scan report. Each output requires a new filename.
+
+- Review entry points and arguments. Console commands come from pyproject.toml project.scripts. Other candidates come from __main__.py, main guards and conventional names. Pytest testpaths inform file roles. Declarations can include extras and development groups.
+- The checklist compares selected inputs with HEAD or a local --virtual-clone REV. It lists absent inputs, index differences and worktree changes separately. An unreadable commit leaves delivery unverified. Unreferenced assets, directory contents, LFS objects and remote push status are outside this check.
+- Use --verify-external only on trusted projects to check host metadata for absolute and external paths. Explicit UNC paths are skipped. A local file can still be absent on the receiving machine.
+- Environment values are omitted. Review internal paths and names before sharing. Static scans do not run target code, install dependencies or test launch commands.
 
 ## Global · 0.4.0
 
@@ -97,17 +113,21 @@ A source analysis error still produces a report for the other files. Input and o
 
 ### 0.4.0 · Project root detection
 
-When scanning a container of projects, PyHandoff looks for dependency declarations such as `pyproject.toml`, `requirements.txt`, `Pipfile`, `setup.cfg` and `setup.py`. A declaration at the selected root takes precedence. The scanner also recognizes common layouts such as `src/package/__init__.py` and packages beside entry scripts. Ambiguous directories retain the original base. Single-file scans are unchanged.
+When scanning a container of projects, PyHandoff looks for dependency declarations such as `pyproject.toml`, `requirements.txt`, `Pipfile`, `setup.cfg` and `setup.py`. A declaration at the selected root takes precedence, with separate groups for independently packaged subprojects. The scanner also recognizes common layouts such as `src/package/__init__.py` and packages beside entry scripts. Ambiguous directories retain the original base. Single-file scans are unchanged.
 
 For a project under `workspace/1/sol`, scanning `workspace` checks imports, resources and declarations relative to `1/sol`. Sibling versions are inspected separately. Loose sources at the top level are retained. Both container and project exclusions apply. Use `--no-auto-root` to pin the selected directory.
 
 Single-project JSON adds `project_root` relative to the selection and `root_marker` describing the evidence. Multi-project output has `workspace`, a `projects` array of individual reports and an aggregate `summary`. File paths are relative to each project. Use `--no-auto-root` if a script requires a single report.
 
+### Optional AI review
+
+Scanning and checklist export work independently. PST1-Sol supplies its own runtime and weights. See [AI setup and troubleshooting](AI.md#english).
+
 ### Python compatibility range
 
 The overview and browser show estimated Python bounds and syntax evidence. Run `python -m pyhandoff check . -v` to see individual local requirements. The declaration retains exclusions such as `!=3.11.*`. An open upper bound does not guarantee compatibility with future releases.
 
-PyHandoff checks pyproject.toml (including common Poetry forms), setup.cfg and literal setup.py declarations in that order. A Pipfile target is shown separately. Syntax evidence includes selected tests and examples. Where available, the overview also accounts for Requires-Python metadata of installed direct core imports under the project’s .venv without activating it.
+PyHandoff checks pyproject.toml (including common Poetry forms), setup.cfg and literal setup.py declarations in that order. A Pipfile target is shown separately. The project estimate uses core syntax and declarations, falling back to all selected files when no core files exist. Auxiliary syntax and local .venv Requires-Python metadata for direct imports are separate evidence.
 
 JSON `python_version.minimum` and `upper_bound` combine source syntax and declared constraints. The optional `environment` object also accounts for local distributions. Check `conflict` for incompatible requirements. Estimates concern ordinary stable releases and do not verify every API, transitive dependency or runtime behavior.
 
@@ -134,7 +154,7 @@ By default Git checks use the index. Supply a local revision to compare the sele
 
 Impact paths are relative to each detected root. A question mark indicates a candidate. Arbitrary runtime references may be missed. Repeat `--ignore-rule` to omit findings except parse errors. [JSON v1](report.schema.json) adds inferred `project_type`, `file_roles`, `delivery` and optional `impact` and `incremental` fields. Rule coverage percentages are null where a reliable denominator is unavailable.
 
-The opt-in incremental prototype hashes sources, reuses eligible static results and refreshes resource reads, dependency declarations and Git state. Changes to indexed exports, file sets or targets may invalidate the entire cache. JSON cache entries may contain paths and diagnostics under the user's PyHandoff cache directory (%LOCALAPPDATA% on Windows). Omit the flag to bypass the cache.
+The opt-in incremental prototype hashes sources, reuses eligible static results and refreshes resource reads, dependency declarations and Git state. Changes to indexed exports invalidate their consumers transitively. File set or target changes can invalidate the entire cache. JSON cache entries may contain paths and diagnostics under the user's PyHandoff cache directory (%LOCALAPPDATA% on Windows). Omit the flag to bypass the cache.
 
 ### Check status in 0.4.0
 
@@ -165,6 +185,7 @@ Press `/` or `Ctrl+F`, enter a filename, part of a relative path or a rule ID su
 | Rules | What to review |
 | --- | --- |
 | PH001 / PH003 / PH004 | Absolute paths, working-directory assumptions, missing local assets |
+| PH006 | Missing input directories or regular files used as directories |
 | PH101 / PH103 | Imports not declared in requirements.txt or project.dependencies, missing dependency files |
 | PH201 / PH202 | Undocumented environment variables, missing .env.example, .env.sample or .env.template |
 | PH301 / PH302 | Untracked or ignored resources in Git |
@@ -174,6 +195,10 @@ Press `/` or `Ctrl+F`, enter a filename, part of a relative path or a rule ID su
 | PH501 | External programs such as ffmpeg or git, grouped by program name |
 
 Static analysis follows simple assignments and imported constants, aliases, string concatenation, f-strings, os.path.join and pathlib expressions based on __file__.
+
+PH006 checks directories used by `os.listdir`, `os.scandir`, `Path.iterdir`, `shutil.copytree` and selected TensorFlow and Keras loaders. It does not verify directory contents. JSON `resources` retains missing inputs guarded by an existence check or simple fallback (`OPTIONAL`) and reads immediately following creation (`GENERATED`). Use `--impact` to find these references.
+
+Project scans list environment variables from examples, tests and tools in `auxiliary_environment`. Scanning a single file checks its environment requirements directly. Additional template names include `.env.dist`, `.env.defaults`, `example.env` and `sample.env`.
 
 Use `-v` to review dynamic calls. JSON separates confirmed `resources` from `dynamic` records with source locations and candidates. Branches, literal loops, comprehensions, collection lookups, environment defaults and simple reader wrappers can yield candidate paths. A missing candidate alone does not trigger PH004. Dynamic imports and commands can include candidate module or program names. Expansion is limited to 16 distinct alternatives per expression and eight nested helper calls. Runtime inputs, arbitrary object state and generated code can remain unknown. PyHandoff never executes scanned code or reads environment values to infer paths. Complex platform guards can still trigger warnings. PH501 reports references, including availability probes such as shutil.which. It does not verify installation. Git checks are skipped outside a working tree or without Git. A clean report cannot guarantee that the project will run on another machine.
 

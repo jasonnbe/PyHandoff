@@ -38,6 +38,210 @@ class DeepScanTests(unittest.TestCase):
             self.assertEqual(cli.main(), code)
         return json.loads(out.getvalue())
 
+    def test_delivery_manifest(self):
+        self.write("pyproject.toml", """
+            [project]
+            requires-python = ">=3.9"
+            dependencies = ["numpy>=2,<3"]
+            [project.scripts]
+            demo = "tools.start:main"
+            [tool.pytest.ini_options]
+            testpaths = ["qa"]
+        """)
+        self.write("tools/start.py", """
+            import os, numpy
+            val = os.environ["TOKEN"]
+            path = os.getenv("CUSTOM")
+            home = path if path else "default"
+            if __name__ == "__main__":
+                raise RuntimeError()
+        """)
+        self.write("qa/check.py", "import pytest\nmatch x:\n    case 1: pass")
+        self.write(".env.example", "TOKEN=private-value")
+        out = self.root / "handoff.json"
+        result = self.scan("--manifest", str(out), "--incremental")
+        project = json.loads(out.read_text(encoding="utf8"))["projects"][0]
+        self.assertEqual(result["core_dependencies"], ["numpy"])
+        self.assertEqual(project["entries"][0]["name"], "demo")
+        self.assertEqual(project["environment"]["core"], {"CUSTOM": "OPTIONAL", "TOKEN": "REQUIRED"})
+        self.assertNotIn("private-value", str(project))
+        self.assertEqual(project["python"]["minimum"], "3.9")
+        self.assertEqual(project["python"]["auxiliary_syntax"]["minimum"], "3.10")
+        self.assertIn(">=2", project["packages"][0]["constraints"][0])
+        self.assertEqual(self.scan("--incremental")["entry_points"], result["entry_points"])
+        md = self.root / "交付.md"
+        self.scan("--manifest", str(md), "--lang", "zh")
+        text = md.read_text(encoding="utf8")
+        self.assertIn("项目交付清单", text)
+        self.assertNotIn("private-value", text)
+        self.assertIn("demo", text)
+        with patch("sys.argv", ["pyhandoff", "check", str(self.root), "--manifest", str(md), "--json"]), patch("sys.stderr", StringIO()):
+            self.assertEqual(cli.main(), 2)
+        self.assertEqual(md.read_text(encoding="utf8"), text)
+
+    def test_relative_import_and_game_assets(self):
+        self.write("sol/__init__.py", """
+            from importlib import import_module as load
+            def pick(name):
+                target = '.model' if name == 'model' else '.runtime'
+                return load(target, __name__)
+        """)
+        self.write("sol/model.py")
+        self.write("sol/runtime.py")
+        self.write("assets.py", 'FILES = {"a":"cat.png", "b":"dog.png"}')
+        self.write("main.py", """
+            from assets import FILES
+            import pygame, os
+            parts = ("images", "hero.bmp")
+            pygame.image.load(os.path.join(*parts).replace(".bmp", ".png"))
+            pygame.image.load(os.path.join("images", FILES[key]))
+        """)
+        r = self.scan()
+        self.assertEqual(r["resources"][0]["resource"], "images/hero.png")
+        self.assertEqual(r["counts"]["PH004"], 1)
+        names = [c["module"] for d in r["dynamic"] for c in d["candidates"] if "module" in c]
+        self.assertEqual(names, ["sol.model", "sol.runtime"])
+        paths = [Path(c["resource"]).name for d in r["dynamic"] for c in d["candidates"] if "resource" in c]
+        self.assertCountEqual(paths, ["cat.png", "dog.png"])
+
+    def test_delivery_workspace_and_external(self):
+        self.write("pyproject.toml", "[project]")
+        self.write("main.py", "pass")
+        self.write("benchmarks/pyproject.toml", "[project]")
+        self.write("benchmarks/task.py")
+        self.write("v1/sol/pyproject.toml", "[project]")
+        self.write("v1/sol/sol/__init__.py")
+        self.write("v1/sol/main.py", 'import sol; open("../data.bin", "rb")')
+        self.write("v1/data.bin")
+        out = self.root / "delivery.json"
+        result = self.scan("--manifest", str(out), "--verify-external")
+        self.assertEqual(len(result["projects"]), 2)
+        project = json.loads(out.read_text(encoding="utf8"))["projects"][1]
+        self.assertEqual(project["root"], "v1/sol")
+        self.assertEqual(project["packages"], [])
+        self.assertEqual(project["external_paths"], {"../data.bin": "FILE"})
+        self.assertEqual(project["counts"]["PH008"], 1)
+
+    def test_guard_scope_and_fallback(self):
+        self.write("app.py", """
+            from pathlib import Path
+            import os
+            p = Path("prefs")
+            if p.is_file():
+                p.read_bytes()
+                open("unrelated", "rb")
+                def later():
+                    p.read_bytes()
+            if not os.path.exists("maybe"):
+                pass
+            else:
+                open("maybe", "rb")
+            try:
+                open("fallback", "rb")
+            except FileNotFoundError:
+                pass
+            try:
+                open("required", "rb")
+            except FileNotFoundError:
+                raise
+            if p.is_dir():
+                p.read_bytes()
+            if p.exists():
+                p.read_bytes()
+            else:
+                raise FileNotFoundError()
+        """)
+        rows = self.scan()["resources"]
+        self.assertCountEqual([r["resource"] for r in rows if r["status"] == "OPTIONAL"],
+                              ["prefs", "maybe", "fallback"])
+        self.assertCountEqual([r["resource"] for r in rows if r["rule"] == "PH004"],
+                              ["prefs", "prefs", "prefs", "unrelated", "required"])
+
+    def test_generated_and_input_directories(self):
+        self.write("assets/data.txt")
+        self.write("app.py", """
+            from pathlib import Path
+            import os
+            p = Path("scratch")
+            p.write_bytes(b"data")
+            p.read_bytes()
+            os.makedirs("out")
+            os.listdir("out")
+            if flag:
+                p.touch()
+            p.read_bytes()
+            Path("assets").iterdir()
+            Path("absent").iterdir()
+            os.scandir(path="missing")
+            os.listdir()
+        """)
+        with patch("os.environ", dict(os.environ, LOCALAPPDATA=str(self.root / "cache"))):
+            result = self.scan("--incremental")
+            self.assertEqual(result["counts"], {"PH004": 1, "PH006": 2})
+            self.assertEqual([r["status"] for r in result["resources"]],
+                             ["GENERATED", "GENERATED", "MISSING", "DIRECTORY", "MISSING", "MISSING"])
+            self.assertEqual(self.scan("--incremental")["resources"], result["resources"])
+
+    def test_directory_is_not_a_git_file(self):
+        from pyhandoff.rules.git import collect_git_resources
+        self.write("sub/assets/data")
+        self.write("sub/app.py", 'import os; os.listdir("assets")')
+        result = self.scan("--strict", code=1)
+        self.assertEqual(result["counts"], {"PH003": 1})
+        self.assertEqual(collect_git_resources(self.root, result["resources"]), {})
+
+    def test_more_readers_and_processes(self):
+        self.write("app.py", """
+            import gzip, bz2, os, pandas, pdfminer.high_level, tensorflow as tf
+            gzip.open("text.gz", "rt")
+            gzip.open("binary.gz", "rb")
+            bz2.open("encoded.bz2", "rt", encoding="utf8")
+            gzip.GzipFile("output.gz", "wb")
+            pandas.read_parquet("data/*.parquet")
+            pdfminer.high_level.extract_text(pdf_file="report.pdf")
+            tf.saved_model.load(export_dir="model")
+            os.execvp("ffmpeg", ["ffmpeg"])
+            os.spawnv(os.P_WAIT, "convert", ["convert"])
+        """)
+        result = self.scan()
+        for rule, count in (("PH404", 1), ("PH004", 4), ("PH006", 1), ("PH501", 2)):
+            self.assertEqual(result["counts"].get(rule), count, result["counts"])
+        self.assertNotIn("PH406", result["counts"])
+
+    def test_external_root_does_not_hide_other_imports(self):
+        self.write("app.py", """
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            try:
+                from supplied.runtime import run
+                import unrelated
+            except ImportError:
+                raise
+        """)
+        result = self.scan()
+        self.assertEqual(result["core_dependencies"], ["unrelated"])
+        self.assertEqual(result["auxiliary_dependencies"][0]["module"], "supplied")
+        self.write("other.py", "import supplied")
+        self.assertIn("supplied", self.scan()["core_dependencies"])
+
+    def test_environment_scope_and_optional_values(self):
+        self.write(".env.dist", "KNOWN=private-text")
+        self.write("app.py", """
+            import os
+            if os.getenv("DEBUG_SWITCH"):
+                pass
+            value = os.getenv("COLOR") or "blue"
+            nested = os.getenv("A", os.getenv("B", "default"))
+            x = os.environ["KNOWN"]
+            y = os.environ["REQUIRED"]
+        """)
+        self.write("test_tool.py", 'import os; x = os.environ["TEST_ONLY"]')
+        result = self.scan()
+        self.assertEqual([i["detail"] for i in result["issues"]], ["REQUIRED"])
+        self.assertIn("TEST_ONLY", result["auxiliary_environment"])
+        self.assertNotIn("private-text", str(result))
+        self.assertEqual(self.scan(source="test_tool.py")["counts"], {"PH201": 1})
+
     def test_python_range_and_syntax_cache(self):
         self.write("pyproject.toml", '[project]\nrequires-python = ">=3.8,!=3.10.*,<3.13"')
         self.write("demo.py", "match value:\n    case 1: pass")
@@ -80,7 +284,7 @@ class DeepScanTests(unittest.TestCase):
         self.assertIsNone(info["upper_bound"])
         self.assertEqual(info["environment"]["minimum"], "3.12")
         self.assertEqual(info["environment"]["upper_bound"], "<3.15")
-        self.assertEqual(dict(version_fields(result))["Python minimum (est.)"], "3.12")
+        self.assertEqual(dict(version_fields(result))["Python minimum (est.)"], "3.8")
 
     def test_delivery_resource_identity(self):
         self.write("Assets/Photo.PNG")
@@ -123,6 +327,19 @@ class DeepScanTests(unittest.TestCase):
         result = self.scan()
         self.assertEqual([r["resource"] for r in result["resources"]], ["img/hero007.png", "outer", "assets/a.png"])
         self.assertEqual([r["line"] for r in result["dynamic"]], [14])
+
+    def test_incremental_reexports_keep_unrelated_cache(self):
+        self.write("settings.py", 'LIB = "oldpkg"')
+        self.write("bridge.py", "from settings import LIB")
+        self.write("main.py", "from bridge import LIB; __import__(LIB)")
+        self.write("unrelated.py", "import independent")
+        with patch("os.environ", dict(os.environ, LOCALAPPDATA=str(self.root / "cache"))):
+            self.assertIn("oldpkg", self.scan("--incremental")["core_dependencies"])
+            self.assertEqual(self.scan("--incremental")["incremental"]["reused"], 4)
+            self.write("settings.py", 'LIB = "newpkg"')
+            result = self.scan("--incremental")
+            self.assertGreaterEqual(result["incremental"]["reused"], 1)
+            self.assertEqual(result["core_dependencies"], ["independent", "newpkg"])
 
     def test_incremental_edits_and_resources(self):
         self.write("main.py", "from settings import IMAGE\nopen(IMAGE, 'rb')")
@@ -186,6 +403,14 @@ class DeepScanTests(unittest.TestCase):
         self.assertEqual(result["delivery"]["env_files"], [".env"])
         self.assertTrue(result["delivery"]["commit"])
         self.assertEqual(self.scan(source="sub")["counts"], current["counts"])
+        self.write("sub/main.py", 'open("a b.dat", "rb")')
+        output = self.root / "handoff.json"
+        self.scan("--manifest", str(output), source="sub")
+        snapshot = json.loads(output.read_text(encoding="utf8"))["projects"][0]["git"]
+        self.assertEqual(snapshot["commit"], result["delivery"]["commit"])
+        self.assertEqual(snapshot["staged"], ["a b.dat", "new.py"])
+        self.assertEqual(snapshot["modified"], ["main.py"])
+        self.assertIn("new.py", snapshot["missing"])
 
     def test_detect_versioned_project_root(self):
         self.write("1/sol/requirements.txt", "numpy\ntorch")

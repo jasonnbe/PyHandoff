@@ -7,7 +7,7 @@ from ..display import separator
 from ..core.declarations import DEPENDENCY_FILES, Declarations, find_dependency_files
 
 
-def load_dependencies(dependency_files, diagnostics=None):
+def load_dependencies(dependency_files, diagnostics=None, constraints=None):
     if not dependency_files:
         return set(), True
     name, path = next(iter(dependency_files.items()))
@@ -17,6 +17,8 @@ def load_dependencies(dependency_files, diagnostics=None):
         parser.read(path)
     if diagnostics is not None:
         diagnostics.extend(parser.diagnostics)
+    if constraints is not None:
+        constraints.update({k: sorted(v) for k, v in parser.constraints.items()})
     return parser.packages, not parser.diagnostics
 
 
@@ -52,12 +54,13 @@ def dependency_scope(file):
     return "core"
 
 
-def dependency_usage(modules, project_imports):
+def dependency_usage(modules, project_imports, path_imports=None, roles=None):
     usage = {name: [] for name in sorted(modules)}
     for file, imports in project_imports.items():
-        scope = dependency_scope(file)
+        scope = roles[file.as_posix()] if roles else dependency_scope(file)
         for module in modules.intersection(imports):
-            usage[module].append({"file": file, "line": None, "scope": scope})
+            routed = module in (path_imports or {}).get(file, ())
+            usage[module].append({"file": file, "line": None, "scope": "external_path" if routed else scope})
     for refs in usage.values():
         refs.sort(key=lambda r: (r["scope"] != "core", str(r["file"]).casefold()))
     return usage

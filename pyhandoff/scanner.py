@@ -82,7 +82,7 @@ def scan_python_files(project_path, *, exclude=(), stubs=False, notebooks=True, 
         if "pyvenv.cfg" in names:
             dirs.clear()
             continue
-        if markers is not None and project_path not in markers:
+        if markers is not None:
             record_marker(markers, base, names, project_path)
         dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not ignored(base / d)]
         for name in names:
@@ -94,8 +94,6 @@ def scan_python_files(project_path, *, exclude=(), stubs=False, notebooks=True, 
 
 def detect_projects(root, files, markers, exclude=()):
     """Partition a container into independent projects using the selected sources only."""
-    if root in markers:
-        return [(root, files, markers[root])]
 
     # Look for a package beside entry scripts, or a src/package layout.
     # A lone arbitrary subdirectory isn't enough evidence to change the root.
@@ -112,7 +110,19 @@ def detect_projects(root, files, markers, exclude=()):
             candidates.setdefault(parent, "package layout")
 
     # Prefer the outermost established project over nested examples and fixtures.
-    if root in candidates or not candidates:
+    if root in candidates:
+        # Preserve the parent for fixtures and loose requirements files. Split only
+        # independent, packaged children with their own build metadata.
+        independent = {base: marker for base, marker in markers.items()
+                       if base != root and marker in {"pyproject.toml", "setup.py", "setup.cfg"}
+                       and not any(
+                           part.lower() in {"tests", "test", "fixtures", "example", "examples", "docs", "doc", "tools", "benchmark", "benchmarks", "samples", "demos"}
+                           for part in base.relative_to(root).parts)
+                       and (base in scripts or any(p.parent in {base, base / "src"} for p in packages))}
+        if not independent:
+            return [(root, files, candidates[root])]
+        candidates = {root: candidates[root], **independent}
+    if not candidates:
         return [(root, files, candidates.get(root))] if files else []
 
     owners = {root: root}

@@ -207,7 +207,7 @@ def version_fields(report):
     if info["declared"]:
         yield "Python requirement", f'{info["declared"]} ({info["source"]})'
     env = info["environment"]
-    effective = env or info
+    effective = info
     if effective["conflict"]:
         yield "Python range", tr("No matching version")
     else:
@@ -218,6 +218,8 @@ def version_fields(report):
         yield "Python upper bound", upper
     if env:
         yield "With local .venv", env["constraints"]
+        if env["conflict"]:
+            yield "Local environment", tr("No matching version")
         if env["missing"]:
             yield "No version metadata", ", ".join(env["missing"])
     if info["target"]:
@@ -721,6 +723,9 @@ def print_verbose_details(report):
 def diagnostic_messages(report, verbose=False):
 
     messages = []
+    aux_env = report["environment"].get("auxiliary", {})
+    if aux_env:
+        messages.append(tr("Auxiliary environment variables") + "  " + ", ".join(sorted(aux_env)))
     auxiliary = report["dependency_report"]["auxiliary"]
     if auxiliary:
         messages.append(tr("Review auxiliary dependencies separately"))
@@ -1023,6 +1028,9 @@ def render_report(
             console.print(tr("No matches"))
     # Quiet mode
     if quiet:
+        if "pst" in report:
+            from .pst import advisory_lines
+            console.print(Text(next(advisory_lines(report))))
         print_quiet(report)
         return
 
@@ -1064,6 +1072,12 @@ def render_report(
 
         console.print()
 
+    if "pst" in report:
+        from .pst import advisory_lines
+        separator()
+        for line in advisory_lines(report):
+            console.print(Text("    " + line, style="info"))
+        console.print()
     # Final summary
     print_summary(
         report,

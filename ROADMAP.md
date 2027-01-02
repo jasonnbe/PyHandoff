@@ -9,7 +9,7 @@
 | v0.3.0 | DeepScan | 跨文件变量追踪、笔记本、Smart Tree 交互搜索和依赖声明 | 已发布 |
 | v0.3.1 | DeepScan | 独立规则状态、检查完整度与辅助依赖分类 | 已发布 |
 | v0.4.0 | Global | 工程根目录识别、Python 版本范围、离线交付模拟与增量扫描 | 已发布 |
-| v0.5.0 | Handoff | 自动生成项目交付清单 | 计划 |
+| v0.5.0 | Project Delivery | 交付清单、运行入口、版本证据与 Git 提交核对 | 已发布 |
 | v0.6.0 | Verify | 验证接收方运行环境 | 计划 |
 | v0.7.0 | Connect | 插件系统、HandoffMind 接入 | 计划 |
 | v0.8.0 | Automation | 提供面向用户仓库的 GitHub Action、CI/CD 集成 | 计划 |

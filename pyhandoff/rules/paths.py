@@ -1,6 +1,6 @@
 import ast
 
-from ..core.readers import READERS
+from ..core.readers import READERS, DIRECTORY_READERS
 from ..core.resolver import Resolver
 
 from pathlib import PureWindowsPath, PurePosixPath
@@ -271,7 +271,7 @@ def check_function_call(node, file_path, resolver, observed=None):
 
         positions = MULTI_PATH_FUNCTIONS[function_name]
 
-    elif function_name in PATH_FUNCTIONS or function_name in READERS:
+    elif function_name in PATH_FUNCTIONS or function_name in READERS or function_name in DIRECTORY_READERS:
 
         positions = (0,)
 
@@ -294,7 +294,8 @@ def check_function_call(node, file_path, resolver, observed=None):
     # Check keyword arguments
     for keyword in node.keywords:
 
-        if keyword.arg not in PATH_KEYWORDS and keyword.arg not in READERS.get(function_name, ()):
+        if (keyword.arg not in PATH_KEYWORDS and keyword.arg not in READERS.get(function_name, ())
+                and keyword.arg != DIRECTORY_READERS.get(function_name, "")):
             continue
 
         issue = check_expression(keyword.value, file_path, resolver, observed)

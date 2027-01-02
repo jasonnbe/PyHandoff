@@ -210,7 +210,9 @@ def collect_git_resources(project_path, resources):
 
         status = resource["status"]
 
-        # Missing and unverified files are not checked here
+        # Git tracks files. Even a directory with a cwd or spelling issue is not a file.
+        if resource.get("kind") == "directory":
+            continue
         if status not in {"FOUND", "CWD_RISK", "CASE_MISMATCH"}:
             continue
 
@@ -288,3 +290,28 @@ def inspect_git(project_path, resources, python_files=(), revision=None):
         report["resources"].append(dict(resource=name, references=refs, status=state,
                                         severity="warning" if rule else "info", rule=rule))
     return report
+
+
+def delivery_snapshot(root, report, inputs):
+    """Compare selected inputs with a commit and the index, without checking out files."""
+    result = dict(commit=report["commit"], error=report["error"], missing=None,
+                  staged=None, modified=None, tracked_env=report["env_files"])
+    if result["error"]:
+        return result
+    try:
+        commit, files = commit_files(root, report["commit"] or "HEAD")
+    except ValueError:
+        result["error"] = "NO_READABLE_COMMIT"
+        return result
+    result.update(commit=commit, missing=sorted(inputs - files))
+    for key, args in (
+        ("staged", ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--relative",
+                    "--name-only", "-z", "--no-renames", commit, "--", "."]),
+        ("modified", ["ls-files", "--modified", "-z", "--", "."]),
+    ):
+        query = run_git(root, args)
+        if query is not None and query.returncode == 0:
+            result[key] = sorted(inputs.intersection(parse_git_files(query.stdout)))
+        else:
+            result["error"] = "GIT_COMMAND_FAILED"
+    return result

@@ -84,13 +84,43 @@ class Context:
     optional: bool = False
 
 
-class Reachability(ast.NodeVisitor):
+class SourceVisitor(ast.NodeVisitor):
+    """Share dispatch per visitor class, without retaining visitor instances or ASTs."""
+    def __init_subclass__(cls):
+        cls.handlers = {}
+
+    def visit(self, node):
+        kind = type(node)
+        handler = self.handlers.get(kind)
+        if handler is None:
+            cls = type(self)
+            handler = self.handlers[kind] = getattr(cls, "visit_" + kind.__name__, cls.generic_visit)
+        return handler(self, node)
+
+    def generic_visit(self, node):
+        visit = self.visit
+        for field in node._fields:
+            value = getattr(node, field, None)
+            if isinstance(value, ast.AST):
+                visit(value)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        visit(item)
+
+
+class Reachability(SourceVisitor):
     def __init__(self, tree, resolver, target="all", local_modules=()):
         self.local_modules = local_modules
         self.resolver = resolver
         self.root = Context(ALL if target == "all" else frozenset([target]))
         self.context = self.root
         self.nodes = {}
+        self.optional_env = set()
+        self.file_guards = {}
+        self.written_before = {}
+        self.active_files = frozenset()
+        self.path_imports = set()
         self.syntax = (0, "", None)
         self.visit(tree)
 
@@ -113,6 +143,8 @@ class Reachability(ast.NodeVisitor):
         if isinstance(node, (ast.Call, ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign,
                              ast.Subscript, ast.If)):
             self.nodes[node] = self.context
+            if self.active_files and isinstance(node, ast.Call):
+                self.file_guards[node] = self.active_files
         super().visit(node)
 
     def reachable(self, node):
@@ -125,14 +157,53 @@ class Reachability(ast.NodeVisitor):
             self.visit(child)
         self.context = previous
 
+    def visit_BoolOp(self, node):
+        if isinstance(node.op, ast.Or):
+            default = node.values[-1]
+            if (self.resolver.resolve(default) or
+                    isinstance(default, ast.Constant) and default.value is not None or
+                    isinstance(default, ast.Call) and isinstance(default.func, ast.Attribute)
+                    and default.func.attr in {"is_file", "exists", "is_dir"}):
+                self.optional_env.update(node.values[:-1])
+        self.generic_visit(node)
+
+    def file_guard(self, test):
+        if not isinstance(test, ast.Call):
+            return None
+        name = self.resolver.function_name(test)
+        if name in {"os.path.exists", "os.path.isfile", "os.path.isdir"} and test.args:
+            predicate = name.split(".")[-1]
+            value = self.resolver.resolve(test.args[0])
+        elif isinstance(test.func, ast.Attribute) and test.func.attr in {"exists", "is_file", "is_dir"}:
+            predicate = test.func.attr
+            value = self.resolver.resolve(test.func.value)
+            if not value or value.kind != "path":
+                return None
+        else:
+            return None
+        directory = {"is_file": False, "isfile": False, "is_dir": True, "isdir": True}.get(predicate)
+        return (value.text, value.anchored, directory) if value else None
+
     def visit_If(self, node):
         self.visit(node.test)
+        negative = isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
+        test = node.test.operand if negative else node.test
+        guard = self.file_guard(test)
+        missing_branch = node.body if negative else node.orelse
+        if isinstance(node, ast.If) and any(isinstance(stmt, ast.Raise) for stmt in missing_branch):
+            guard = None
+        elif not negative and isinstance(test, ast.Call):
+            self.optional_env.add(test)
         states = {s: evaluate(node.test, SYSTEMS[s], self.resolver) for s in self.context.systems}
         for truth, body in ((True, node.body), (False, node.orelse)):
             possible = frozenset(s for s, state in states.items() if state is None or state == truth)
             uncertain = self.context.uncertain or None in states.values()
+            outer = self.active_files
+            if guard and truth != negative:
+                self.active_files = outer | {guard}
             self.branch(body if isinstance(body, list) else [body],
                         Context(possible, uncertain, self.context.optional))
+            self.active_files = outer
 
     visit_IfExp = visit_If
 
@@ -144,7 +215,14 @@ class Reachability(ast.NodeVisitor):
 
         compatible = any(handles_import(h) for h in node.handlers)
         ctx = self.context
+        outer = self.active_files
+        for handler in node.handlers:
+            if (isinstance(handler.type, ast.Name) and handler.type.id == "FileNotFoundError"
+                    and all(isinstance(stmt, (ast.Pass, ast.Assign, ast.Return, ast.Continue))
+                            for stmt in handler.body)):
+                self.active_files = outer | {None}
         self.branch(node.body, Context(ctx.systems, ctx.uncertain, ctx.optional or compatible))
+        self.active_files = outer
         # For a single platform import, its usual availability also constrains
         # the fallback and the try-else block. Leave compound tries uncertain.
         success = fallback = ctx.systems
@@ -168,10 +246,124 @@ class Reachability(ast.NodeVisitor):
 
     visit_TryStar = visit_Try
 
+    def visit_Lambda(self, node):
+        outer = self.active_files
+        self.active_files = frozenset()
+        self.generic_visit(node)
+        self.active_files = outer
+
+    def visit_Module(self, node):
+        self.index_block(node.body)
+        self.generic_visit(node)
+
+    def output_path(self, stmt):
+        if isinstance(stmt, ast.With) and len(stmt.items) == 1:
+            call = stmt.items[0].context_expr
+            if not all(isinstance(s, ast.Pass) or (
+                    isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                    and isinstance(s.value.func, ast.Attribute)
+                    and s.value.func.attr in {"write", "writelines"}) for s in stmt.body):
+                return None
+        elif isinstance(stmt, ast.Expr):
+            call = stmt.value
+        else:
+            return None
+        if not isinstance(call, ast.Call):
+            return None
+        name = self.resolver.function_name(call)
+        path = self.resolver.resolve(call.func.value) if isinstance(call.func, ast.Attribute) else None
+        method = call.func.attr if path and path.kind == "path" else ""
+        if method in {"write_bytes", "write_text", "touch", "mkdir"}:
+            return path, method == "mkdir"
+        if name in {"os.mkdir", "os.makedirs"} and call.args:
+            return self.resolver.resolve(call.args[0]), True
+        if name not in {"open", "builtins.open", "io.open"} and method != "open":
+            return None
+        pos = 0 if method else 1
+        mode = call.args[pos] if len(call.args) > pos else next(
+            (kw.value for kw in call.keywords if kw.arg == "mode"), None)
+        mode = self.resolver.resolve(mode)
+        if mode and mode.kind == "str" and mode.text.startswith(("w", "a", "x")):
+            if not method:
+                path = self.resolver.resolve(call.args[0]) if call.args else None
+            return path, False
+
+    @staticmethod
+    def safe_override_uses(body, name):
+        for stmt in body:
+            nodes = list(ast.walk(stmt))
+            negated = {n.operand for n in nodes if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not)}
+            for node in nodes:
+                if (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)
+                        and node not in negated):
+                    return False
+        return True
+
+    def index_block(self, body):
+        # Only straight-line writes count. End the proof at control flow or unknown side effects.
+        written = set()
+        for i, stmt in enumerate(body):
+            # A named override followed by a conditional fallback (e.g. a CLI home).
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Call)
+                    and self.resolver.function_name(stmt.value) in {"os.getenv", "os.environ.get"}
+                    and i + 1 < len(body)):
+                name = stmt.targets[0].id
+                expr = getattr(body[i + 1], "value", None)
+                if (isinstance(expr, ast.IfExp) and isinstance(expr.test, ast.Name)
+                        and expr.test.id == name and self.resolver.resolve(expr.orelse)
+                        and any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(expr.body))
+                        and self.safe_override_uses(body[i + 2:], name)):
+                    self.optional_env.add(stmt.value)
+            output = self.output_path(stmt)
+            if written and not output and isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Return, ast.With)):
+                expr = stmt.items[0].context_expr if isinstance(stmt, ast.With) else stmt.value
+                if isinstance(expr, ast.Call):
+                    self.written_before[expr] = frozenset(written)
+                    if isinstance(expr.func, ast.Attribute) and isinstance(expr.func.value, ast.Call):
+                        self.written_before[expr.func.value] = frozenset(written)
+            if output and output[0]:
+                value, directory = output
+                written.add((value.text, value.anchored, directory))
+            else:
+                written.clear()
+
+        # Only the immediately following import block can depend on the supplied root.
+        for i, stmt in enumerate(body[:-1]):
+            if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+                continue
+            call = stmt.value
+            if self.resolver.function_name(call) not in {"sys.path.insert", "sys.path.append"} or not call.args:
+                continue
+            path = call.args[-1]
+            if not isinstance(path, ast.Subscript) or self.resolver.names.get(path.value) != "sys.argv":
+                continue
+            following = body[i + 1]
+            if not isinstance(following, ast.Try) or not any(
+                    isinstance(h.type, ast.Name) and h.type.id in {"ImportError", "ModuleNotFoundError"}
+                    for h in following.handlers):
+                continue
+            root = None
+            for child in following.body:
+                if not isinstance(child, (ast.Import, ast.ImportFrom)):
+                    break
+                if isinstance(child, ast.ImportFrom):
+                    module = child.module if not child.level else None
+                else:
+                    module = child.names[0].name if len(child.names) == 1 else None
+                if not module or (root and module.split(".")[0] != root):
+                    break
+                root = module.split(".")[0]
+                self.path_imports.add(child)
+
     def visit_FunctionDef(self, node):
+        self.index_block(node.body)
         # An ImportError caught at definition time cannot protect a later call.
         ctx = self.context
+        outer = self.active_files
+        self.active_files = frozenset()
         self.branch(node.body, Context(ctx.systems, ctx.uncertain))
+        self.active_files = outer
         for item in node.decorator_list + [node.args]:
             self.visit(item)
 

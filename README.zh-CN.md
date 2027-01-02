@@ -2,12 +2,12 @@
 
 **交付 Python 项目前，先查出换台电脑后可能出错的地方。**
 
-[English](README.md) · Python 3.10 及以上 · [下载 v0.4.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.4.0)
+[English](README.md) · Python 3.10 及以上 · [下载 v0.5.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.5.0)
 
 项目在 Windows 上运行正常，部署到 Linux 服务器还缺什么？在项目目录里运行下面的命令，无需执行项目代码。
 
 ```shell
-pyhandoff check . --target linux --lang zh
+pyhandoff check . --target linux --lang zh --manifest HANDOFF.md
 ```
 
 ### 检查结果示例
@@ -26,11 +26,27 @@ app.py
 在虚拟环境中安装发行版，然后检查当前项目。
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.4.0/pyhandoff-0.4.0-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.5.0/pyhandoff-0.5.0-py3-none-any.whl
 pyhandoff check . -v --lang zh
 ```
 
 从本地源码安装时，在 PyHandoff 源码目录运行 `python -m pip install .`。直接运行 `pyhandoff` 可交互输入路径。Git 检查会调用本机的 Git。
+
+## 项目交付清单 · 0.5.0
+
+把生成的 HANDOFF.md 连同项目一起交给接收者。
+
+~~~shell
+python -m pyhandoff check . --manifest HANDOFF.md --lang zh
+python -m pyhandoff check . --manifest handoff.json --incremental
+~~~
+
+清单按工程列出工作目录、Python 版本依据、候选入口、依赖声明和版本限制、配置变量名、外部程序、资源及待确认输入。Markdown 面向接收者，JSON 的 projects 数组便于自动处理。可同时使用 --output 另存完整扫描报告。为保护现有文件，请为每次导出选择新文件名。
+
+- 先核对入口和参数。命令行入口来自 pyproject.toml 的 project.scripts，其他入口根据 __main__.py、主程序判断和常见文件名推测。pytest 的 testpaths 参与文件角色分类。声明可能来自可选组或开发组，请按项目实际用途选择。
+- Git 默认对照 HEAD，也可用 --virtual-clone REV 指定本地提交。清单区分已识别输入在提交中的缺失、暂存区差异和工作区修改。无可读提交时标明无法验证。未覆盖未引用资源、目录内容、LFS 对象和远端推送状态。
+- 默认保留绝对路径及工程外路径供复核。只对可信项目加 --verify-external，使用发送方文件系统元数据核对本机路径，跳过显式 UNC 路径。即使本机存在，交付风险仍会保留。
+- 不导出环境变量的值。文件名、路径和模块名可能包含内部信息，分享前请检查。不会执行目标代码、安装依赖或验证启动成功。
 
 ## Global · 0.4.0
 
@@ -97,17 +113,21 @@ JSON 格式第 1 版包含工具版本、项目名、文件、依赖、资源、
 
 ### 0.4.0 · 自动识别工程根目录
 
-扫描存放多个版本的目录时，PyHandoff 会在所选范围内寻找 `pyproject.toml`、`requirements.txt`、`Pipfile`、`setup.cfg`、`setup.py` 等依赖声明。所选目录已有声明时，优先保留该目录。没有声明时，扫描器还会识别 `src/包名/__init__.py`、脚本与包并列等常见布局。无明确证据时保留原目录，单文件扫描不变。
+扫描存放多个版本的目录时，PyHandoff 会在所选范围内寻找 `pyproject.toml`、`requirements.txt`、`Pipfile`、`setup.cfg`、`setup.py` 等依赖声明。所选目录已有声明时，优先保留该目录，同时识别有独立打包配置和源码布局的子工程。没有声明时，扫描器还会识别 `src/包名/__init__.py`、脚本与包并列等常见布局。无明确证据时保留原目录，单文件扫描不变。
 
 例如扫描 `workspace` 时，若工程位于 `workspace/1/sol`，本地导入、资源和依赖检查均以 `1/sol` 为基准。不同版本分开检查，外层散落的源码单独保留。容器和子工程的忽略规则都生效。用 `--no-auto-root` 固定原目录。
 
 单工程 JSON 增加 `project_root`（相对扫描入口）和 `root_marker`（识别依据）。多工程返回 `workspace`、`projects` 和汇总 `summary`，每个项目的文件名相对自身根目录。脚本若依赖原有单工程结构，可使用 `--no-auto-root`。
 
+### 可选 AI 扩展
+
+PyHandoff 可独立完成扫描和清单导出。PST1-Sol 运行环境和模型权重由独立项目提供。详见 [AI 接入、配置与故障排查](AI.md)。
+
 ### Python 版本范围
 
 普通扫描和交互视图会显示 Python 最低版本估计、上限及语法依据。用 `python -m pyhandoff check . -v --lang zh` 查看本地依赖的版本要求。例如 `>=3.9,!=3.11.*,<3.13` 排除 3.11 系列及 3.13 以上版本。未设上限不能证明未来版本兼容。
 
-按优先顺序读取 pyproject.toml（含常见 Poetry 写法）、setup.cfg、setup.py 字面量。Pipfile 目标单独显示。扫描器结合所选源码（包括测试和示例）里的已识别语法，例如 f-string、海象运算符、match 和 except*。若工程 .venv 中有直接核心依赖的发行包元数据，概览还会合并这些已安装版本的 Requires-Python。不会激活环境或导入依赖。
+按优先顺序读取 pyproject.toml（含常见 Poetry 写法）、setup.cfg、setup.py 字面量。Pipfile 目标单独显示。项目版本估计优先使用核心源码语法和项目声明。辅助文件语法单列。若没有核心文件，则使用所选文件。工程 .venv 中直接核心依赖的 Requires-Python 单独显示，不改变项目版本估计。不会激活环境或导入依赖。
 
 JSON 的 `python_version.minimum` 和 `upper_bound` 表示声明与源码合并后的边界，`environment` 进一步计入已识别的本地依赖。版本要求冲突时请查看 `conflict`。扫描器只估计常规正式版范围，不验证每个标准库 API、间接依赖、动态代码或各 Python 版本上的实际运行效果。
 
@@ -134,7 +154,7 @@ python -m pyhandoff check . --ignore-rule PH404
 
 `--impact` 接受相对识别到的工程根目录的路径；问号标出不确定引用。任意运行时路径可能无法定位。用 `--ignore-rule` 可重复排除规则，PARSE 错误始终保留。`project_type` 根据核心导入和布局推测项目类型，`file_roles` 区分源码与辅助文件。JSON 第 1 版增加 `delivery`、可选的 `impact` 和 `incremental`，规则的 `coverage_percent` 在无法可靠计算时为 null。参见 [报告结构](report.schema.json)。
 
-`--incremental` 是可选原型。每次计算源码内容摘要，复用未变文件的静态结果，重新检查资源读取、依赖声明和 Git 状态。变更已索引的跨模块定义、文件集合或目标平台可能导致全部重算。JSON 缓存可能含路径及诊断信息，位于用户缓存目录的 PyHandoff 子目录（Windows 为 %LOCALAPPDATA%），关闭选项即可跳过缓存。
+`--incremental` 是可选原型。每次计算源码内容摘要，复用未变文件的静态结果，重新检查资源读取、依赖声明和 Git 状态。变更已索引的跨模块定义会沿引用关系使受影响文件失效。变更文件集合或目标平台可能导致全部重算。JSON 缓存可能含路径及诊断信息，位于用户缓存目录的 PyHandoff 子目录（Windows 为 %LOCALAPPDATA%），关闭选项即可跳过缓存。
 
 ### 0.4.0 的检查状态
 
@@ -165,6 +185,7 @@ Smart Tree 为每个目录汇总子目录中的错误和警告。同一条问题
 | 规则 | 检查内容 |
 | --- | --- |
 | PH001 / PH003 / PH004 | 硬编码绝对路径、工作目录依赖、缺失资源 |
+| PH006 | 缺失输入目录，或把普通文件当成目录读取 |
 | PH101 / PH103 | requirements.txt 或 project.dependencies 中未声明的依赖、缺少依赖文件 |
 | PH201 / PH202 | 未记录的环境变量、缺少 .env.example、.env.sample 或 .env.template 模板 |
 | PH301 / PH302 | Git 未跟踪或忽略的资源 |
@@ -174,6 +195,10 @@ Smart Tree 为每个目录汇总子目录中的错误和警告。同一条问题
 | PH501 | 按程序名汇总的外部依赖，如 ffmpeg 和 git |
 
 解析器支持简单赋值和跨文件常量、导入别名、字符串拼接、简单 f-string、os.path.join 和基于 `__file__` 的 pathlib 表达式。
+
+PH006 检查 `os.listdir`、`os.scandir`、`Path.iterdir`、`shutil.copytree` 和部分 TensorFlow、Keras 数据集或模型目录。目录内容是否齐全仍需单独验证。JSON 的 `resources` 会保留受存在性判断或简单缺失回退保护的引用（`OPTIONAL`），以及紧接创建操作的读取（`GENERATED`）。可用 `--impact` 查找这些引用。
+
+项目扫描会把示例、测试和工具脚本中的环境变量单列在 `auxiliary_environment`。直接扫描单个文件仍会检查它的环境配置。除常用模板外，也识别 `.env.dist`、`.env.defaults`、`example.env` 和 `sample.env`。
 
 使用 `-v` 查看全部动态调用。JSON 的 `resources` 记录已确定的资源引用，`dynamic` 单独列出文件、行号、原因和候选值。分支、字面量循环、推导式、集合取值、环境变量默认值和简单读取封装都可产生候选路径。仅候选文件缺失不会触发 PH004。动态导入和命令也可列出候选模块或程序名。每个表达式最多保留 16 个不同候选值，函数追踪最多嵌套 8 层。运行时输入、复杂对象状态和生成的代码仍可能无法确定。扫描器不会执行被检查的代码，也不会读取本机环境变量的值来推断路径。复杂平台判断仍可能触发警告。PH501 包含 shutil.which 等可用性探测，不验证软件是否已安装。未安装 Git 或项目不在 Git 工作区时会跳过 Git 检查。检查通过后仍应在接收方环境中试运行。
 

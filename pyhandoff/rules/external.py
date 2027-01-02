@@ -22,6 +22,17 @@ COMMAND_CALLS = {
     "asyncio.create_subprocess_shell": "cmd",
 }
 
+EXEC_CALLS = {f"os.{name}" for name in (
+    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+    "posix_spawn", "posix_spawnp",
+)}
+SPAWN_CALLS = {f"os.{name}" for name in (
+    "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+)}
+COMMAND_CALLS.update(dict.fromkeys(EXEC_CALLS | SPAWN_CALLS, "path"))
+COMMAND_CALLS.update({"asyncio.subprocess.create_subprocess_exec": "program",
+                      "asyncio.subprocess.create_subprocess_shell": "cmd"})
+
 # Preserve Windows backslashes even when scanning on Unix.
 COMMAND_HEAD = re.compile(r"""^\s*("[^"]+"|'[^']+'|[^\s;&|<>]+)""")
 
@@ -39,8 +50,12 @@ def command_path(node, resolver, dynamic=None, file_path=None):
     if name not in COMMAND_CALLS and name != "shutil.which":
         return None
     keywords = {kw.arg: kw.value for kw in node.keywords}
-    arg = node.args[0] if node.args else keywords.get(COMMAND_CALLS.get(name, "cmd"))
-    command_line = name not in {"shutil.which", "asyncio.create_subprocess_exec"}
+    offset = 1 if name in SPAWN_CALLS else 0
+    arg = node.args[offset] if len(node.args) > offset else keywords.get(COMMAND_CALLS.get(name, "cmd"))
+    if name in EXEC_CALLS or name in SPAWN_CALLS:
+        arg = arg or keywords.get("file")
+    command_line = (name not in EXEC_CALLS and name not in SPAWN_CALLS and name not in
+                    {"shutil.which", "asyncio.create_subprocess_exec", "asyncio.subprocess.create_subprocess_exec"})
     override = keywords.get("executable")
     if override and not (isinstance(override, ast.Constant) and override.value is None):
         arg = override
