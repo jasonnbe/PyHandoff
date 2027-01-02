@@ -183,6 +183,12 @@ class SmartTree(Tree):
         ("right", "open_branch", ""),
     ]
 
+    def reveal(self, node):
+        # Resolve visible row numbers now, even before the first screen refresh.
+        self.get_node_at_line(0)
+        self.move_cursor(node)
+        self.call_after_refresh(self.scroll_to_node, node, animate=False)
+
     def action_close_branch(self):
         node = self.cursor_node
         if node and node.allow_expand and node.is_expanded:
@@ -309,8 +315,7 @@ class TreeBrowser(App):
             tree.root.expand()
             tree.move_cursor(tree.root)
             tree.scroll_home(animate=False)
-        # Node line numbers are assigned during layout.
-        self.call_after_refresh(tree.move_cursor, target)
+        tree.reveal(target)
         self.show_details(target)
 
     def show_details(self, node):
@@ -384,7 +389,7 @@ class TreeBrowser(App):
             parent.expand()
             parent = parent.parent
         self.query_one("#counter", Static).update(f"{self.position + 1}/{len(self.matches)}  F3 / Shift+F3")
-        self.call_after_refresh(self.directory.move_cursor, target)
+        self.directory.reveal(target)
         self.show_details(target)
 
     def action_width(self):
