@@ -216,11 +216,13 @@ class Reachability(SourceVisitor):
         compatible = any(handles_import(h) for h in node.handlers)
         ctx = self.context
         outer = self.active_files
-        for handler in node.handlers:
-            if (isinstance(handler.type, ast.Name) and handler.type.id == "FileNotFoundError"
-                    and all(isinstance(stmt, (ast.Pass, ast.Assign, ast.Return, ast.Continue))
-                            for stmt in handler.body)):
-                self.active_files = outer | {None}
+        optional_missing = any(
+            isinstance(handler.type, ast.Name) and handler.type.id == "FileNotFoundError"
+            and all(isinstance(stmt, (ast.Pass, ast.Assign, ast.Return, ast.Continue))
+                    for stmt in handler.body)
+            for handler in node.handlers
+        )
+        self.active_files = outer | {None} if optional_missing else outer
         self.branch(node.body, Context(ctx.systems, ctx.uncertain, ctx.optional or compatible))
         self.active_files = outer
         # For a single platform import, its usual availability also constrains
@@ -239,8 +241,10 @@ class Reachability(SourceVisitor):
                 elif module in UNIX_MODULES:
                     success, fallback = ctx.systems & UNIX, ctx.systems & WINDOWS
         for handler in node.handlers:
+            self.active_files = outer
             systems = fallback if handles_import(handler) else ctx.systems
             self.branch([handler], Context(systems, True, ctx.optional))
+        self.active_files = outer
         self.branch(node.orelse, Context(success, ctx.uncertain, ctx.optional))
         self.branch(node.finalbody, ctx)
 

@@ -61,6 +61,7 @@ def report_pages(report, elapsed):
             for ref in report["impact"]["references"]:
                 field(data, "? " if ref["possible"] else "↳", location(ref))
         field(checks, "Target OS", report["target"])
+        field(checks, "Score", f'{summary.get("score", 100)} / 100 ({summary.get("grade", "A")})')
         field(checks, "Duration", f"{elapsed:.3f}s")
         field(checks, "Python files", len(report["python_files"]))
         field(checks, "Dependencies", len(deps["third_party"]))

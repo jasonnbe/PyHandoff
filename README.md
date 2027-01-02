@@ -96,9 +96,11 @@ Use `pyhandoff check . --strict` to fail on warnings in CI. Analysis errors stil
 pyhandoff check . -q
 pyhandoff check . --json
 pyhandoff check . --output handoff.json
+pyhandoff check . --sarif handoff.sarif
+pyhandoff rules --json
 ```
 
-Choose one of `-q` (summary), `-v` (details), or `--json` (JSON on stdout). Add `--output PATH` to write a new UTF-8 JSON file. Existing files are preserved. Terminal language defaults to English and can be set with `--lang en` or `--lang zh`.
+Choose one of `-q` (summary), `-v` (details), or `--json` (JSON on stdout). Add `--output PATH` to write a new UTF-8 JSON file or `--sarif PATH` to write a new SARIF 2.1.0 report for code scanning. Existing files are preserved. `pyhandoff rules` lists available rules and advice without scanning. JSON summaries include a `score` and `grade` for quick triage. Terminal language defaults to English and can be set with `--lang en` or `--lang zh`.
 
 JSON schema 1 includes the version, project name, files, dependencies, resources, checks, issues, counts, diagnostics and summary. Rule IDs and statuses are language independent. Review paths, variable names and diagnostics before sharing reports.
 
@@ -185,14 +187,17 @@ Press `/` or `Ctrl+F`, enter a filename, part of a relative path or a rule ID su
 | Rules | What to review |
 | --- | --- |
 | PH001 / PH003 / PH004 | Absolute paths, working-directory assumptions, missing local assets |
+| PH005 | Dependencies on the user home directory via Path.home, expanduser or ~ paths |
 | PH006 | Missing input directories or regular files used as directories |
 | PH101 / PH103 | Imports not declared in requirements.txt or project.dependencies, missing dependency files |
-| PH201 / PH202 | Undocumented environment variables, missing .env.example, .env.sample or .env.template |
+| PH201 / PH202 / PH204 | Undocumented environment variables, missing templates, possible secrets in templates |
 | PH301 / PH302 | Untracked or ignored resources in Git |
 | PH401 / PH402 | Windows-only or Unix-only imports |
 | PH403 / PH405 / PH407 | Platform-specific commands, executables and system calls |
 | PH404 / PH406 / PH507 | Implicit text encoding, Windows-incompatible filenames, absolute program paths |
 | PH501 | External programs such as ffmpeg or git, grouped by program name |
+| PH502 / PH503 | Hardcoded network endpoints, database or local service dependencies |
+| PH504 / PH505 / PH506 | System fonts, GPU or hardware access, locale and timezone assumptions |
 
 Static analysis follows simple assignments and imported constants, aliases, string concatenation, f-strings, os.path.join and pathlib expressions based on __file__.
 

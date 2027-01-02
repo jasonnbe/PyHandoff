@@ -13,6 +13,7 @@ from .rules.paths import inspect_paths
 from .rules.platform import inspect_platform
 from .rules.external import inspect_external
 from .rules.resources import inspect_resources
+from .rules.runtime import inspect_runtime
 
 
 def parse_python_file(file_path):
@@ -215,6 +216,7 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
                 tree, relative_path, local_modules, resolver=resolver, reach=reach
             )
             file_platform.extend(inspect_external(tree, relative_path, resolver, reach=reach, dynamic=pending, metrics=measured))
+            file_platform.extend(inspect_runtime(tree, relative_path, resolver, reach=reach))
 
         except (
             SyntaxError,

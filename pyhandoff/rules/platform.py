@@ -95,7 +95,14 @@ def implicit_encoding(node, function, resolver):
         encoding = argument(int(function == "Path.write_text"), "encoding")
     else:
         return False
-    return encoding is None or (isinstance(encoding, ast.Constant) and encoding.value is None)
+    if encoding is None:
+        return True
+    if isinstance(encoding, ast.Constant):
+        return encoding.value is None or encoding.value == ""
+    value = resolver.resolve(encoding)
+    if value is not None:
+        return value.kind == "str" and not value.text
+    return False
 
 
 def inspect_platform(tree, file_path, local_modules=(), target="all", resolver=None, reach=None):

@@ -206,7 +206,8 @@ def compare_dependencies(third_party, declared, complete):
 
         package_name = resolve_package_name(module)
 
-        if package_name in declared or declared.intersection(PACKAGE_ALTERNATIVES.get(module, ())):
+        alternatives = {canonicalize_name(name) for name in PACKAGE_ALTERNATIVES.get(module, ())}
+        if package_name in declared or declared.intersection(alternatives):
 
             status = "DECLARED"
 

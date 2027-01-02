@@ -70,6 +70,52 @@ def workspace_json(root, results, elapsed):
             "warnings": sum(p["summary"]["warnings"] for p in projects),
             "errors": sum(p["summary"]["errors"] for p in projects),
             "incomplete": any(p["summary"]["incomplete"] for p in projects),
+            "score": round(sum(p["summary"].get("score", 100) for p in projects) / len(projects)) if projects else 100,
         },
     }
     return json.dumps(data, default=_encode, indent=2) + "\n"
+
+
+def sarif_report(results, workspace):
+    from .report import RULE_NAMES
+    rules = [{"id": rule, "name": title, "shortDescription": {"text": title}} for rule, title in RULE_NAMES.items()]
+    findings = []
+    for report, _ in results:
+        prefix = report.get("project_root", ".")
+        for issue in report["issues"]:
+            uri = None
+            if issue.get("file"):
+                path = PurePath(issue["file"]).as_posix()
+                uri = path if prefix in ("", ".") else f"{prefix.rstrip('/')}/{path}"
+            finding = {
+                "ruleId": issue["rule"],
+                "level": "error" if issue["severity"] == "error" else "warning",
+                "message": {"text": issue["detail"]},
+                "properties": {
+                    "severity": issue["severity"],
+                    "project_root": prefix,
+                    **({"platforms": issue["platforms"]} if issue.get("platforms") else {}),
+                },
+            }
+            if uri:
+                finding["locations"] = [{
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": uri},
+                        "region": {"startLine": max(1, issue.get("line") or 1)},
+                    }
+                }]
+            findings.append(finding)
+    data = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "PyHandoff", "version": VERSION, "rules": rules}},
+            "results": findings,
+            "properties": {
+                "workspace": PurePath(workspace).name,
+                "projects": len(results),
+                "score": round(sum(r["summary"].get("score", 100) for r, _ in results) / len(results)) if results else 100,
+            },
+        }],
+    }
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"

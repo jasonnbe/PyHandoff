@@ -1,6 +1,6 @@
 # PyHandoff 与 PST1-Sol
 
-[English](#english) · 适用于 PyHandoff 0.5.0
+[English](#english) · 适用于 PyHandoff 0.5.1
 
 PyHandoff 本体可独立扫描、生成交付清单和执行 CI 检查。安装本体无需 NumPy、PyTorch、模型文件或 GPU。可选的 PST1-Sol 接口会对已有问题给出修复建议。
 
