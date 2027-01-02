@@ -88,6 +88,42 @@ def join(parts, kind):
     return combine(text, used, kind)
 
 
+class LocalNames(ast.NodeVisitor):
+    """Python treats a binding anywhere in the function as local throughout it."""
+    def __init__(self):
+        self.bound = set()
+        self.external = set()
+
+    def visit_Name(self, node):
+        if not isinstance(node.ctx, ast.Load):
+            self.bound.add(node.id)
+
+    def visit_Import(self, node):
+        self.bound.update(name for name, _ in import_bindings(node))
+
+    visit_ImportFrom = visit_Import
+
+    def visit_FunctionDef(self, node):
+        self.bound.add(node.name)
+
+    visit_ClassDef = visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node):
+        pass
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_Lambda
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.bound.add(node.name)
+        self.generic_visit(node)
+
+    def visit_Global(self, node):
+        self.external.update(node.names)
+
+    visit_Nonlocal = visit_Global
+
+
 class Resolver(ast.NodeVisitor):
     """Index expressions once per file. Unknowns are never executed or guessed."""
 
@@ -95,6 +131,7 @@ class Resolver(ast.NodeVisitor):
         self.project = project
         self.file = PurePath(file_path)
         self.indexing = indexing
+        self.class_outer = None
         self.helper_budget = [512]
         self.invocations = {}
         self.stack = ()
@@ -137,7 +174,21 @@ class Resolver(ast.NodeVisitor):
         return self.names.get(node, "")
 
     def visit(self, node):
-        super().visit(node)
+        if isinstance(node, (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)):
+            return
+        if isinstance(node, ast.Name):
+            if not isinstance(node.ctx, ast.Load):
+                self.visit_Name(node)
+                return
+        elif isinstance(node, ast.Constant):
+            value = self.expression(node)
+            if value:
+                self.values[node] = value
+            return
+        else:
+            super().visit(node)
+        if not isinstance(node, ast.expr):
+            return
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             binding = self.bindings.get(node.id)
             if isinstance(binding, (ast.List, ast.Tuple)):
@@ -228,6 +279,24 @@ class Resolver(ast.NodeVisitor):
             if yes == no:
                 return yes
             return alternatives((yes, no), "BRANCH")
+        elif isinstance(node, ast.Subscript) and self.project and isinstance(node.value, (ast.Name, ast.Attribute)) and not (
+                isinstance(node.value, ast.Attribute) and node.value.attr == "parents") and "." in self.names.get(node.value, ""):
+            member = self.project.exported_member(self.names[node.value])
+            if member:
+                _, symbol, scope = member
+                container = scope.bindings.get(symbol)
+                key = self.resolve(node.slice)
+                if isinstance(container, ast.Dict) and key:
+                    for k, v in reversed(list(zip(container.keys, container.values))):
+                        known = scope.resolve(k)
+                        if not known:
+                            break
+                        if (known.kind, known.text) == (key.kind, key.text):
+                            item = scope.resolve(v)
+                            if item:
+                                origin = (f"{scope.file.as_posix()}:{symbol}", container.lineno)
+                                return replace(item, origins=(*item.origins, origin)[-MAX_ORIGINS:])
+                            break
         elif isinstance(node, ast.Subscript) and isinstance(node.value, (ast.Name, ast.List, ast.Tuple, ast.Dict)):
             sequence = self.bindings.get(node.value.id) if isinstance(node.value, ast.Name) else node.value
             index = self.resolve(node.slice)
@@ -259,6 +328,10 @@ class Resolver(ast.NodeVisitor):
             if isinstance(node.op, ast.Div) and "path" in (a.kind, b.kind):
                 return join([a, b], "path")
         elif isinstance(node, ast.FormattedValue):
+            if node.format_spec and node.conversion == -1:
+                number, spec = self.resolve(node.value), self.resolve(node.format_spec)
+                if number and number.kind == "number" and spec and re.fullmatch(r"0?[1-9][0-9]?d", spec.text):
+                    return combine(format(int(number.text), spec.text), [number, spec])
             if node.format_spec is None and node.conversion in (-1, 115):
                 return self.resolve(node.value)
         elif isinstance(node, ast.JoinedStr):
@@ -371,6 +444,19 @@ class Resolver(ast.NodeVisitor):
                 return self.formatted(node, base)
         if node.keywords:
             return None
+        if isinstance(node.func, ast.Attribute):
+            base = self.resolve(node.func.value)
+            if base and base.kind == "str" and not base.anchored:
+                if not node.args and node.func.attr in {"lower", "upper", "strip"}:
+                    return combine(getattr(base.text, node.func.attr)(), [base])
+                if node.func.attr == "join" and len(node.args) == 1:
+                    seq = node.args[0]
+                    if isinstance(seq, ast.Name):
+                        seq = self.bindings.get(seq.id)
+                    if isinstance(seq, (ast.Tuple, ast.List)) and len(seq.elts) <= 64:
+                        items = [self.resolve(e) for e in seq.elts]
+                        if all(i and i.kind == "str" and not i.anchored for i in items):
+                            return combine(base.text.join(i.text for i in items), [base, *items])
         parts = [self.resolve(arg) for arg in node.args]
         if not all(parts):
             return None
@@ -506,6 +592,34 @@ class Resolver(ast.NodeVisitor):
                     value, origins=(*value.origins, origin)[-MAX_ORIGINS:]
                 )
 
+    def bind_alias(self, target, expr):
+        if not isinstance(target, ast.Name) or self.inferred(expr):
+            return
+        root = expr
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(root, ast.Name) and (isinstance(self.bindings.get(root.id), str)
+                or (root.id == "open" and root.id not in self.bindings)):
+            self.bindings[target.id] = self.names.get(expr) or None
+
+    def visit_AugAssign(self, node):
+        before = self.bindings.get(node.target.id) if isinstance(node.target, ast.Name) else None
+        self.visit(node.value)
+        after = self.resolve(node.value)
+        value = None
+        if isinstance(before, Value) and after:
+            if isinstance(node.op, ast.Add) and before.kind == after.kind == "str":
+                value = combine(before.text + after.text, [before, after])
+            elif isinstance(node.op, ast.Div) and before.kind == "path":
+                value = join([before, after], "path")
+        self.assign(node.target, value)
+
+    def visit_NamedExpr(self, node):
+        self.visit(node.value)
+        self.assign(node.target, self.inferred(node.value))
+        if self.resolve(node.value):
+            self.values[node] = self.resolve(node.value)
+
     def visit_Assign(self, node):
         self.visit(node.value)
         for target in node.targets:
@@ -517,6 +631,7 @@ class Resolver(ast.NodeVisitor):
                     self.assign(name, self.resolve(expr))
                 continue
             self.assign(target, self.inferred(node.value))
+            self.bind_alias(target, node.value)
             if isinstance(target, ast.Name) and node.value in self.prefixes and not self.inferred(node.value):
                 self.bindings[target.id] = node.value
             if isinstance(target, ast.Name) and isinstance(node.value, ast.Call) and node.value in self.programs:
@@ -532,6 +647,7 @@ class Resolver(ast.NodeVisitor):
         if node.value:
             self.visit(node.value)
             self.assign(node.target, self.inferred(node.value))
+            self.bind_alias(node.target, node.value)
 
     def visit_FunctionDef(self, node):
         if not isinstance(node, ast.Lambda):
@@ -546,7 +662,15 @@ class Resolver(ast.NodeVisitor):
             pairs.extend(zip(spec.kwonlyargs, spec.kw_defaults))
             self.defaults[node] = {p.arg: self.inferred(v) for p, v in pairs}
         outer = self.bindings
-        self.bindings = outer.copy()
+        enclosing_class = self.class_outer
+        self.class_outer = None
+        self.bindings = (enclosing_class if enclosing_class is not None else outer).copy()
+        if not self.indexing and not isinstance(node, ast.Lambda):
+            names = LocalNames()
+            for statement in node.body:
+                names.visit(statement)
+            for name in names.bound - names.external:
+                self.bindings[name] = None
         for arg in ast.iter_child_nodes(node.args):
             if isinstance(arg, ast.arg):
                 self.bindings[arg.arg] = None
@@ -558,6 +682,7 @@ class Resolver(ast.NodeVisitor):
             for statement in node.body:
                 self.visit(statement)
         self.bindings = outer
+        self.class_outer = enclosing_class
         if (isinstance(node, ast.FunctionDef) and not node.decorator_list
                 and len(node.body) <= 12 and isinstance(node.body[-1], ast.Return)
                 and node.body[-1].value is not None and not node.args.vararg and not node.args.kwarg
@@ -593,7 +718,10 @@ class Resolver(ast.NodeVisitor):
         self.bindings[node.name] = None
         outer = self.bindings
         self.bindings = outer.copy()
+        previous = self.class_outer
+        self.class_outer = outer if previous is None else previous
         self.generic_visit(node)
+        self.class_outer = previous
         self.bindings = outer
 
     def branch(self, body):

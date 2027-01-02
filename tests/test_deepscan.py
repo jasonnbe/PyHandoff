@@ -4,6 +4,8 @@ import ast
 import json
 import os
 import sys
+import shutil
+import subprocess
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -35,6 +37,219 @@ class DeepScanTests(unittest.TestCase):
         with patch("sys.argv", argv), redirect_stdout(StringIO()) as out:
             self.assertEqual(cli.main(), code)
         return json.loads(out.getvalue())
+
+    def test_python_range_and_syntax_cache(self):
+        self.write("pyproject.toml", '[project]\nrequires-python = ">=3.8,!=3.10.*,<3.13"')
+        self.write("demo.py", "match value:\n    case 1: pass")
+        with patch("os.environ", dict(os.environ, LOCALAPPDATA=str(self.root / "cache"))):
+            first = self.scan("--incremental")["python_version"]
+            self.assertEqual(first["minimum"], "3.11")
+            self.assertEqual(first["upper_bound"], "<3.13")
+            self.assertEqual(first["syntax_minimum"], "3.10")
+            self.assertEqual(first["evidence"]["line"], 1)
+            self.assertEqual(self.scan("--incremental")["python_version"], first)
+            self.write("pyproject.toml", '[project]\nrequires-python = "<3.10"')
+            self.assertTrue(self.scan("--incremental")["python_version"]["conflict"])
+
+    def test_python_declaration_formats(self):
+        self.write("main.py", "pass")
+        self.assertIsNone(self.scan()["python_version"]["minimum"])
+        self.write("setup.py", 'setup(python_requires="~=3.9.2")\nraise RuntimeError()')
+        info = self.scan()["python_version"]
+        self.assertEqual((info["minimum"], info["upper_bound"]), ("3.9.2", "<3.10"))
+        self.write("setup.cfg", "[options]\npython_requires = ==3.11.*")
+        self.assertEqual(self.scan()["python_version"]["upper_bound"], "<3.12")
+        self.write("pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.10"')
+        self.write("Pipfile", '[requires]\npython_version = "3.12"')
+        info = self.scan()["python_version"]
+        self.assertEqual((info["minimum"], info["upper_bound"], info["target"]), ("3.10", "<4", "3.12"))
+        self.write("pyproject.toml", '[project]\nrequires-python = "broken"')
+        self.assertTrue(self.scan()["python_version"]["incomplete"])
+
+    def test_python_local_metadata(self):
+        from pyhandoff.output import version_fields
+        self.write("app.py", "import numpy\nprint(f'{1}')")
+        self.write("pyproject.toml", '[project]\nrequires-python = ">=3.8"')
+        self.write(".venv/Lib/site-packages/numpy-2.6.dist-info/METADATA",
+                   "Name: numpy\nVersion: 2.6\nRequires-Python: >=3.12,<3.15\n")
+        self.write(".venv/Lib/site-packages/unused-1.dist-info/METADATA",
+                   "Name: unused\nVersion: 1\nRequires-Python: <3.9\n")
+        result = self.scan()
+        info = result["python_version"]
+        self.assertEqual(info["minimum"], "3.8")
+        self.assertIsNone(info["upper_bound"])
+        self.assertEqual(info["environment"]["minimum"], "3.12")
+        self.assertEqual(info["environment"]["upper_bound"], "<3.15")
+        self.assertEqual(dict(version_fields(result))["Python minimum (est.)"], "3.12")
+
+    def test_delivery_resource_identity(self):
+        self.write("Assets/Photo.PNG")
+        self.write("json.py")
+        self.write("src/email/__init__.py")
+        self.write("pkg/random.py")
+        self.write("main.py", """
+            open("../shared.png", "rb")
+            open("assets/photo.png", "rb")
+            open("Assets/Photo.PNG", "rb")
+            open(input(), "rb")
+        """)
+        result = self.scan("--impact", "Assets/Photo.PNG")
+        self.assertEqual(result["counts"], {"PH008": 1, "PH009": 1, "PH109": 2})
+        self.assertEqual([r["line"] for r in result["impact"]["references"]], [2, 3])
+        self.assertEqual(result["resources"][1]["local_path"], "Assets/Photo.PNG")
+        self.assertNotIn("PH109", self.scan("--ignore-rule", "ph109")["counts"])
+        self.assertEqual(next(c["coverage_percent"] for c in result["checks"] if c["rule"] == "PH008"), 75)
+
+    def test_scopes_aliases_and_mapping(self):
+        self.write("settings.py", 'FILES = {"logo": "Hero"}')
+        self.write("main.py", """
+            import settings as cfg
+            import os as system
+            join = system.path.join
+            reader = open
+            name = cfg.FILES["logo"].lower()
+            name += f"{7:03d}.png"
+            reader(join("img", name), "rb")
+            filename = "outer"
+            class C:
+                filename = "class"
+                def method(self):
+                    reader(filename, "rb")
+            def f():
+                reader(filename, "rb")
+                filename = "local"
+            open("/".join(["assets", "a.png"]), "rb")
+        """)
+        result = self.scan()
+        self.assertEqual([r["resource"] for r in result["resources"]], ["img/hero007.png", "outer", "assets/a.png"])
+        self.assertEqual([r["line"] for r in result["dynamic"]], [14])
+
+    def test_incremental_edits_and_resources(self):
+        self.write("main.py", "from settings import IMAGE\nopen(IMAGE, 'rb')")
+        self.write("settings.py", "IMAGE = 'a.dat'")
+        self.write("other.py", "import winreg")
+        with patch("os.environ", dict(os.environ, LOCALAPPDATA=str(self.root / "cache"))):
+            cold = self.scan("--incremental")
+            self.assertEqual(cold["incremental"]["reused"], 0)
+            self.write("a.dat")
+            warm = self.scan("--incremental")
+            self.assertEqual(warm["incremental"]["reused"], 2)
+            self.assertNotIn("PH004", warm["counts"])
+            self.write("other.py", "pass")
+            self.assertNotIn("PH401", self.scan("--incremental")["counts"])
+            self.write("settings.py", "IMAGE = 'b.dat'")
+            result = self.scan("--incremental")
+            self.assertEqual(result["resources"][0]["resource"], "b.dat")
+            self.assertEqual(result["counts"], {"PH004": 1})
+            self.assertEqual(self.scan("--incremental", "--target", "linux")["incremental"]["reused"], 0)
+
+    def test_project_type_and_advice(self):
+        from pyhandoff.explain import ADVICE
+        self.assertEqual(ADVICE.keys(), cli.RULE_NAMES.keys())
+        self.write("main.py", "import pygame")
+        self.write("samples/demo.py", "import flask")
+        self.write("notebooks/example.py")
+        result = self.scan("--explain", "ph311", "--lang", "zh")
+        self.assertIn("源码", result["advice"])
+        result = self.scan()
+        self.assertEqual(result["project_type"], "game")
+        self.assertEqual(result["file_roles"]["notebooks/example.py"], "notebooks")
+        self.assertEqual(result["core_dependencies"], ["pygame"])
+
+    @unittest.skipUnless(shutil.which("git"), "Git unavailable")
+    def test_local_commit_and_batch(self):
+        from pyhandoff.rules import git
+        def run(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=unused", *args],
+                           cwd=self.root, check=True)
+        run("init", "-q")
+        self.write("sub/main.py", 'open("a b.dat", "rb")\nopen("hidden.dat", "rb")')
+        self.write("sub/.env", "PASSWORD=never-print-this")
+        self.write("sub/.env.example")
+        self.write("sub/.gitignore", "hidden.dat\nignored.py\n")
+        run("add", "-f", "sub")
+        run("commit", "-qm", "fixture")
+        self.write("sub/a b.dat")
+        self.write("sub/hidden.dat")
+        self.write("sub/new.py")
+        self.write("sub/ignored.py")
+        run("add", "sub/new.py", "sub/a b.dat")
+        with patch.object(git, "run_git", wraps=git.run_git) as calls:
+            current = self.scan(source="sub")
+            self.assertEqual(sum(c.args[1][0] == "check-ignore" for c in calls.call_args_list), 1)
+        self.assertEqual(current["counts"], {"PH205": 1, "PH311": 1, "PH302": 1})
+        self.assertNotIn("never-print-this", str(current))
+        result = self.scan("--virtual-clone", "HEAD", source="sub")
+        self.assertEqual(result["counts"], {"PH205": 1, "PH311": 2, "PH312": 2})
+        self.assertEqual(result["delivery"]["missing_resources"], ["a b.dat", "hidden.dat"])
+        self.assertEqual(result["delivery"]["env_files"], [".env"])
+        self.assertTrue(result["delivery"]["commit"])
+        self.assertEqual(self.scan(source="sub")["counts"], current["counts"])
+
+    def test_detect_versioned_project_root(self):
+        self.write("1/sol/requirements.txt", "numpy\ntorch")
+        self.write("1/sol/sol/__init__.py", "raise RuntimeError('never import me')")
+        self.write("1/sol/sol/model.py", "import torch\nFILE = 'weights.bin'")
+        self.write("1/sol/benchmark.py", "from sol.model import FILE\nimport numpy\nopen(FILE, 'rb')")
+        self.write("1/sol/weights.bin")
+        auto = self.scan("--strict")
+        direct = self.scan(source="1/sol")
+        self.assertEqual(auto["project_root"], "1/sol")
+        self.assertEqual(auto["root_marker"], "requirements.txt")
+        self.assertEqual(auto["dependencies"]["local"], ["sol"])
+        self.assertEqual(auto["dependencies"]["third_party"], ["numpy", "torch"])
+        self.assertEqual(auto["resources"][0]["status"], "FOUND")
+        for key in ("files", "dependencies", "dependency_status", "checks", "resources", "issues"):
+            self.assertEqual(auto[key], direct[key])
+        pinned = self.scan("--no-auto-root")
+        self.assertEqual(pinned["project_root"], ".")
+        self.assertIn("PH103", pinned["counts"])
+
+    def test_isolate_projects_and_preserve_outer_files(self):
+        self.write("runner.py", "import sys")
+        self.write("1/lib/requirements.txt", "numpy")
+        self.write("1/lib/shared/__init__.py")
+        self.write("1/lib/app.py", "import shared, numpy")
+        self.write("2/lib/pyproject.toml", "[project]\ndependencies = []")
+        self.write("2/lib/app.py", "import shared, numpy")
+        report = self.scan("--strict", code=1)
+        self.assertEqual(report["summary"]["files"], 4)
+        projects = {p["project_root"]: p for p in report["projects"]}
+        self.assertEqual(projects["."]["files"], ["runner.py"])
+        self.assertEqual(projects["1/lib"]["dependencies"]["local"], ["shared"])
+        self.assertEqual(projects["1/lib"]["counts"], {})
+        self.assertEqual(projects["2/lib"]["counts"], {"PH101": 2})
+        self.write("2/lib/broken.py", "if :")
+        self.assertEqual(self.scan("--strict", code=2)["summary"]["errors"], 1)
+
+    def test_nested_src_and_package_layouts_without_declarations(self):
+        self.write("versions/a/src/kit/__init__.py")
+        self.write("versions/a/app.py", "import kit, missing")
+        self.write("versions/b/kit/__init__.py")
+        self.write("versions/b/app.py", "import kit")
+        first, second = self.scan()["projects"]
+        self.assertEqual(first["project_root"], "versions/a")
+        self.assertEqual(first["issues"][0]["detail"], "missing")
+        self.assertEqual(second["project_root"], "versions/b")
+        self.assertEqual(second["dependencies"]["local"], ["kit"])
+
+    def test_nested_ignore_and_explicit_parent(self):
+        self.write("v1/requirements/base.txt", "numpy")
+        self.write("v1/app.py", "import numpy")
+        self.write("v1/.pyhandoffignore", "generated/")
+        self.write("v1/generated/broken.py", "if :")
+        self.write("v1/extra/test.py", "if :")
+        self.write("v1/.venv/ignored.py", "if :")
+        self.write(".pyhandoffignore", "v1/outer.py")
+        self.write("v1/outer.py", "if :")
+        result = self.scan("--exclude", "extra/*")
+        self.assertEqual(result["files"], ["app.py"])
+        self.assertEqual(result["dependency_status"], {"numpy": "DECLARED"})
+        self.write("pyproject.toml", "[project]\ndependencies = []")
+        result = self.scan("--exclude", "generated", "--exclude", "extra")
+        self.assertEqual(result["project_root"], ".")
+        self.assertEqual(result["counts"], {"PH101": 1})
 
     def test_nested_helpers_and_package_exports(self):
         self.write("src/game/__init__.py", "from .paths import asset as image")

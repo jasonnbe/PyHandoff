@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PyHandoff scan report v1",
+  "oneOf": [
+    {"$ref": "#/$defs/project"},
+    {
+      "type": "object",
+      "required": ["schema_version", "workspace", "projects", "summary", "duration_seconds"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "workspace": {"type": "string"},
+        "projects": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/project"}},
+        "summary": {"$ref": "#/$defs/summary"}
+      }
+    }
+  ],
+  "$defs": {
+    "project": {
+      "type": "object",
+      "required": ["schema_version", "version", "project", "files", "dependencies", "checks", "issues", "summary"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "version": {"type": "string"},
+        "project": {"type": "string"},
+        "project_root": {"type": "string"},
+        "root_marker": {"type": ["string", "null"]},
+        "project_type": {"type": "string"},
+        "python_version": {
+          "type": "object",
+          "required": ["minimum", "upper_bound", "declared", "syntax_minimum", "environment", "conflict", "incomplete"],
+          "properties": {
+            "minimum": {"type": ["string", "null"]},
+            "upper_bound": {"type": ["string", "null"]},
+            "declared": {"type": ["string", "null"]},
+            "syntax_minimum": {"type": ["string", "null"]},
+            "environment": {"type": ["object", "null"]},
+            "conflict": {"type": "boolean"},
+            "incomplete": {"type": "boolean"}
+          }
+        },
+        "file_roles": {"type": "object", "additionalProperties": {"type": "string"}},
+        "files": {"type": "array", "items": {"type": "string"}},
+        "dependencies": {"type": "object", "required": ["local", "third_party", "standard"]},
+        "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}},
+        "issues": {"type": "array", "items": {"$ref": "#/$defs/issue"}},
+        "summary": {"$ref": "#/$defs/summary"},
+        "delivery": {
+          "type": "object",
+          "required": ["commit", "sources", "env_files", "missing_resources"],
+          "properties": {
+            "commit": {"type": ["string", "null"]},
+            "sources": {"type": "array"},
+            "env_files": {"type": "array", "items": {"type": "string"}},
+            "missing_resources": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "impact": {"type": "object", "required": ["resource", "references"]},
+        "incremental": {"type": "object", "required": ["reused", "analyzed", "saved"]}
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["rule", "status", "severity", "coverage", "inspected", "unresolved"],
+      "properties": {
+        "rule": {"type": "string"},
+        "status": {"enum": ["PASS", "WARN", "ERROR", "SKIP", "PARTIAL", "N/A"]},
+        "severity": {"enum": ["WARN", "ERROR", null]},
+        "coverage": {"enum": ["COMPLETE", "PARTIAL", "SKIP", "N/A"]},
+        "coverage_percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100}
+      }
+    },
+    "issue": {
+      "type": "object",
+      "required": ["rule", "file", "line", "severity", "detail"],
+      "properties": {
+        "file": {"type": ["string", "null"]},
+        "line": {"type": ["integer", "null"]},
+        "severity": {"enum": ["warning", "error"]}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["warnings", "errors", "incomplete"],
+      "properties": {
+        "warnings": {"type": "integer", "minimum": 0},
+        "errors": {"type": "integer", "minimum": 0},
+        "incomplete": {"type": "boolean"}
+      }
+    }
+  }
+}

@@ -32,7 +32,7 @@ def resolve_package_name(module):
 
 AUXILIARY_DIRS = {
     "example": "examples", "examples": "examples", "demo": "examples", "demos": "examples",
-    "tools": "tools", "doc": "docs", "docs": "docs",
+    "samples": "examples", "tutorials": "examples", "scripts": "tools", "tools": "tools", "doc": "docs", "docs": "docs",
     "benchmarks": "benchmarks", "benchmark": "benchmarks",
 }
 
@@ -44,6 +44,8 @@ def dependency_scope(file):
     stem = path.stem.casefold()
     if dirs and dirs[0] in AUXILIARY_DIRS:
         return AUXILIARY_DIRS[dirs[0]]
+    if path.suffix.lower() == ".ipynb" or (dirs and dirs[0] == "notebooks"):
+        return "notebooks"
     if (any(part in {"tests", "test"} for part in dirs) or stem == "conftest"
             or stem.startswith("test_") or stem.endswith("_test")):
         return "tests"

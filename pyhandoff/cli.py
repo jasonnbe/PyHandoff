@@ -2,24 +2,25 @@ from .rules.environment import check_environment
 from contextlib import nullcontext
 from collections import Counter
 from .progress import LineProgress, ScanProgress
-from .project_tree import LARGE_PROJECT, ProjectTree
+from .project_tree import ProjectTree
 
 import argparse
 import os
 import sys
 
 from .i18n import tr, set_language
-from .json_reporter import json_report
+from .json_reporter import json_report, workspace_json
 
 from pathlib import Path
 from time import perf_counter
 
 from .config import VERSION
 from .core.targets import SYSTEMS
+from .core.python_versions import python_versions
 
 from .theme import console
 
-from .scanner import SOURCE_TYPES, scan_python_files, sibling_modules
+from .scanner import SOURCE_TYPES, detect_projects, scan_python_files, sibling_modules
 
 from .analyzer import (
     analyze_project,
@@ -28,8 +29,10 @@ from .analyzer import (
 )
 
 from .rules.git import inspect_git
+from .rules.resources import check_spelling, impact_references
+from .rules.dependencies import resolve_package_name
 
-from .report import build_report
+from .report import build_report, RULE_NAMES
 
 from .output import (
     print_header,
@@ -60,8 +63,17 @@ def parse_arguments():
     )
     parser.add_argument("--output", type=Path, help=tr("Write a new JSON file"))
     parser.add_argument("--exclude", action="append", default=[], help=tr("Exclude a name or glob (repeatable)"))
+    parser.add_argument("--no-auto-root", action="store_true",
+                        help=tr("Use the selected directory as a single project root"))
     parser.add_argument("--stubs", action="store_true", help=tr("Include .pyi stub files"))
     parser.add_argument("--no-notebooks", action="store_true", help=tr("Skip Jupyter notebooks"))
+    parser.add_argument("--virtual-clone", metavar="REV", help=tr("Compare local files against a local Git commit"))
+    parser.add_argument("--explain", type=str.upper, choices=RULE_NAMES, metavar="RULE",
+                        help=tr("Explain one rule without scanning"))
+    parser.add_argument("--ignore-rule", action="append", default=[], type=str.upper, metavar="RULE",
+                        choices=[r for r in RULE_NAMES if r != "PARSE"], help=tr("Omit a rule (repeatable)"))
+    parser.add_argument("--incremental", action="store_true", help=tr("Reuse unchanged static analysis"))
+    parser.add_argument("--impact", metavar="PATH", help=tr("Find references to a project resource"))
     parser.add_argument("--strict", action="store_true", help=tr("Exit with code 1 on warnings"))
 
     parser.add_argument(
@@ -164,9 +176,101 @@ def get_project_path():
 # Main application
 # ============================================================
 
+def inspect_project(project_path, python_files, single_file, target, progress, revision=None, impact=None, incremental=False, ignored=()):
+    # Analyze Python files
+    dynamic = []
+    metrics = Counter()
+    syntax = {}
+    local_modules = get_local_modules(project_path, python_files)
+    if single_file:
+        local_modules.update(sibling_modules(project_path))
+    cache = None
+    if incremental:
+        from .core.incremental import ScanCache
+        cache = ScanCache(project_path, python_files, target, local_modules)
+    (
+        project_imports,
+        errors,
+        path_issues,
+        resources,
+        environment_variables,
+        platform_issues,
+    ) = analyze_project(
+        project_path,
+        python_files,
+        local_modules,
+        target=target, dynamic=dynamic, progress=progress, metrics=metrics, cache=cache, syntax=syntax,
+    )
+
+    if progress is not None:
+
+        progress.stage("Classifying dependencies...")
+
+    # Classify dependencies
+    dependencies = classify_imports(
+        project_imports,
+        local_modules
+    )
+
+    if progress is not None:
+
+        progress.stage("Inspecting Git repository...")
+
+    # Git inspection
+    check_spelling(project_path, resources)
+    git_report = inspect_git(project_path, resources, python_files, revision)
+
+    environment_report = check_environment(
+        project_path,
+        environment_variables
+    )
+
+    if progress is not None:
+
+        progress.stage("Generating inspection report...")
+
+    # Build unified report
+    report = build_report(
+        project_path=project_path,
+        python_files=python_files,
+        project_imports=project_imports,
+        dependencies=dependencies,
+        path_issues=path_issues,
+        resources=resources,
+        git_report=git_report,
+        errors=errors,
+        environment_report=environment_report,
+        platform_issues=platform_issues,
+        dynamic=dynamic, metrics=metrics, ignored=ignored,
+        target=target,
+    )
+
+    deps = report["dependency_report"]
+    report["python_version"] = python_versions(
+        deps["files"], syntax, errors, project_path, {resolve_package_name(m) for m in deps["core"]},
+    )
+    if cache:
+        report["incremental"] = cache.stats
+    if impact:
+        report["impact"] = impact_references(project_path, impact, resources, dynamic)
+    return report
+
+
 def main():
 
     args = parse_arguments()
+
+    if args.explain:
+        from .explain import ADVICE
+        import json
+        rule = args.explain
+        title = tr(RULE_NAMES[rule])
+        advice = ADVICE[rule][int(args.lang == "zh")]
+        if args.json:
+            print(json.dumps(dict(schema_version=1, rule=rule, title=title, advice=advice)))
+        else:
+            console.print(f"{rule}  {title}\n{advice}")
+        return 0
 
     reference = None
     if args.reference:
@@ -234,8 +338,10 @@ def main():
         with animation as progress:
 
             # Scan Python files
+            markers = {}
             python_files = scan_python_files(
-                project_path, exclude=args.exclude, stubs=args.stubs, notebooks=not args.no_notebooks
+                project_path, exclude=args.exclude, stubs=args.stubs, notebooks=not args.no_notebooks,
+                markers=None if args.no_auto_root else markers,
             )
             single_file = project_path.is_file()
             if single_file:
@@ -247,72 +353,26 @@ def main():
 
                 return 1
 
-            # Analyze Python files
-            dynamic = []
-            metrics = Counter()
-            local_modules = get_local_modules(project_path, python_files)
-            if single_file:
-                local_modules.update(sibling_modules(project_path))
-            (
-                project_imports,
-                errors,
-                path_issues,
-                resources,
-                environment_variables,
-                platform_issues,
-            ) = analyze_project(
-                project_path,
-                python_files,
-                local_modules,
-                target=args.target, dynamic=dynamic, progress=progress, metrics=metrics,
-            )
+            if single_file or args.no_auto_root:
+                groups = [(project_path, python_files, None)]
+            else:
+                groups = detect_projects(project_path, python_files, markers, args.exclude)
+            if not groups:
+                print(tr("No Python files found."), file=sys.stderr)
+                return 1
 
-            if progress is not None:
+            results = []
+            for base, files, marker in groups:
+                started = perf_counter()
+                report = inspect_project(
+                    base, files, single_file, args.target, progress, revision=args.virtual_clone,
+                    impact=args.impact, incremental=args.incremental, ignored=args.ignore_rule,
+                )
+                report["project_root"] = base.relative_to(project_path).as_posix()
+                report["root_marker"] = marker
+                results.append((report, perf_counter() - started))
 
-                progress.stage("Classifying dependencies...")
-
-            # Classify dependencies
-            dependencies = classify_imports(
-                project_imports,
-                local_modules
-            )
-
-            if progress is not None:
-
-                progress.stage("Inspecting Git repository...")
-
-            # Git inspection
-            git_report = inspect_git(
-                project_path,
-                resources
-            )
-
-            environment_report = check_environment(
-                project_path,
-                environment_variables
-            )
-
-            if progress is not None:
-
-                progress.stage("Generating inspection report...")
-
-            # Build unified report
-            report = build_report(
-                project_path=project_path,
-                python_files=python_files,
-                project_imports=project_imports,
-                dependencies=dependencies,
-                path_issues=path_issues,
-                resources=resources,
-                git_report=git_report,
-                errors=errors,
-                environment_report=environment_report,
-                platform_issues=platform_issues,
-                dynamic=dynamic, metrics=metrics,
-                target=args.target,
-            )
-
-    except (OSError, UnicodeError) as error:
+    except (OSError, ValueError) as error:
         print(f"[ERROR] {error}", file=sys.stderr)
         return 2
 
@@ -325,13 +385,14 @@ def main():
     # Calculate elapsed time
     elapsed = perf_counter() - start_time
     exit_code = 0
-    if report["summary"]["errors"]:
+    if any(r["summary"]["errors"] for r, _ in results):
         exit_code = 2
-    elif args.strict and report["summary"]["warnings"]:
+    elif args.strict and any(r["summary"]["warnings"] for r, _ in results):
         exit_code = 1
 
     if args.json or args.output:
-        payload = json_report(report, elapsed)
+        payload = (json_report(results[0][0], elapsed) if len(results) == 1
+                   else workspace_json(project_path, results, elapsed))
         if args.output:
             try:
                 with args.output.open("x", encoding="utf-8") as stream:
@@ -344,21 +405,31 @@ def main():
             return exit_code
 
     prompted = not (args.command or args.output or args.strict or args.quiet)
-    browse = (args.browse or (prompted and len(python_files) > LARGE_PROJECT))
-    if browse and not (live and sys.stdin.isatty() and console.file.isatty()):
+    terminal = live and sys.stdin is not None and sys.stdin.isatty() and console.file.isatty()
+    pycharm = bool(os.environ.get("PYCHARM_HOSTED"))
+    browse = not args.quiet and (args.browse or prompted)
+    line_mode = browse and pycharm and not terminal
+    if browse and not (terminal or line_mode):
         if not args.quiet:
             console.print(tr("Enable terminal emulation for interactive browsing."), style="muted")
         browse = False
-    tree = None if args.quiet else ProjectTree(report, args.tree, args.verbose, browse)
+    for report, duration in results:
+        show_report(report, elapsed if len(results) == 1 else duration, args, browse, reference, line_mode)
+    return exit_code
+
+
+def show_report(report, elapsed, args, browse, reference, line_mode=False):
+    tree = None if args.quiet else ProjectTree(report, args.tree, args.verbose, browse and not line_mode)
 
     # Display final report
-    with console.capture() if browse and tree else nullcontext() as capture:
+    with console.capture() if browse and tree and not line_mode else nullcontext() as capture:
         render_report(report, elapsed, verbose=args.verbose, quiet=args.quiet, tree=tree)
+    if line_mode:
+        from .browser import browse_lines
+        browse_lines(tree, console, elapsed, reference)
     if capture:
         from .browser import TreeBrowser
         original = capture.get()
         console.file.write(original)
         console.file.flush()
         TreeBrowser(tree, elapsed, original, reference).run(mouse=True)
-
-    return exit_code

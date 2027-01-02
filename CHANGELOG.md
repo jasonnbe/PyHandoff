@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0 · Global](https://github.com/Jasonnbe/PyHandoff/releases/tag/v0.4.0)
+
+- Estimate Python compatibility from declared requirements, selected syntax features and local direct dependency metadata. Report version bounds and conflicts in the overview, browser and JSON.
+- Check project boundaries, filename case, standard library collisions, tracked .env files and omitted sources. Batch Git ignore queries.
+- Compare local paths with a commit using --virtual-clone, trace resource references with --impact and optionally reuse static findings with --incremental.
+- Improve import aliases, function and class scopes, cross-module dictionary constants, string operations and numeric f-strings. Add --explain, --ignore-rule, project type hints and rule coverage percentages.
+- Support line-based browsing in PyCharm Run and interactive prompts for small projects.
+- Detect nested project roots and isolate sibling versions during directory scans. Use --no-auto-root for a single fixed root.
+- Include project-relative root information in terminal and JSON reports. Multi-project JSON contains separate reports under projects.
+
 ## [0.3.1 · DeepScan](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.1)
 
 - Track rule coverage and severity separately. Split PH101/103 and PH201/202 and add a PARSE row. Consumers of checks should handle PARTIAL and N/A.

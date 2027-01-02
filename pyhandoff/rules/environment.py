@@ -107,7 +107,7 @@ def get_requirement_type(default_node):
 def inspect_environment(tree, file_path, reach=None, metrics=None):
     resolver = reach.resolver if reach else Resolver(tree, file_path)
     variables = []
-    for node in ast.walk(tree):
+    for node in reach.nodes if reach else ast.walk(tree):
         if reach and not reach.reachable(node):
             continue
         if isinstance(node, ast.Call):

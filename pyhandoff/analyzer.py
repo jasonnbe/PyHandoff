@@ -29,7 +29,7 @@ def parse_python_file(file_path):
 def extract_imports(tree, reach=None, resolver=None, dynamic=None, file_path=None):
     imports = set()
 
-    for node in ast.walk(tree):
+    for node in reach.nodes if reach else ast.walk(tree):
         if reach and not reach.reachable(node):
             continue
 
@@ -77,7 +77,7 @@ def tracked(items, label, progress):
         progress.update(label, total, total, None)
 
 
-def analyze_project(project_path, python_files, local_modules=None, target="all", dynamic=None, progress=None, metrics=None):
+def analyze_project(project_path, python_files, local_modules=None, target="all", dynamic=None, progress=None, metrics=None, cache=None, syntax=None):
 
     if local_modules is None:
         python_files = list(python_files)
@@ -94,6 +94,9 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
     dynamic_calls = []
     for file_path in tracked(python_files, "Parsing", progress):
         relative_path = file_path.relative_to(project_path)
+        if cache and relative_path.as_posix() in cache.entries:
+            trees[relative_path] = None
+            continue
         try:
             tree = parse_python_file(file_path)
             trees[relative_path] = tree
@@ -101,9 +104,22 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
         except (SyntaxError, OSError, UnicodeError, ValueError, RecursionError) as error:
             errors.append((relative_path, str(error)))
 
-    index = ProjectIndex(trees, target)
+    index = ProjectIndex(trees, target, loader=lambda path: parse_python_file(project_path / path))
     for relative_path in tracked(trees, "Analyzing", progress):
         tree = trees[relative_path]
+        if tree is None:
+            imports, paths, variables, platform, pending, measured, feature = cache.entries[relative_path.as_posix()]
+            if syntax is not None:
+                syntax[relative_path] = feature
+            project_imports[relative_path] = set(imports)
+            path_issues.extend(paths)
+            environment_variables.extend(variables)
+            platform_issues.extend(platform)
+            dynamic_calls.extend(pending)
+            metrics.update(measured)
+            cache.stats["reused"] += 1
+            cache.stats["analyzed"] -= 1
+            continue
         try:
             # Extract imports
             resolver = Resolver(tree, relative_path, target=target, project=index)
@@ -164,6 +180,15 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
                     if item["line"] in tree.cells:
                         item["cell"], item["cell_line"] = tree.cells[item["line"]]
 
+        if syntax is not None:
+            syntax[relative_path] = reach.syntax
+        # Resource existence, cwd and candidate paths must always reflect the live filesystem.
+        if (cache and not file_resources and not getattr(tree, "diagnostics", ())
+                and relative_path.as_posix() in cache.hashes
+                and not any("resource" in c for p in pending for c in p["candidates"])):
+            cache.entries[relative_path.as_posix()] = (
+                imports, file_path_issues, file_environment, file_platform,
+                sorted(pending, key=lambda item: item["line"]), measured, reach.syntax)
         if metrics is not None:
             metrics.update(measured)
         if dynamic is not None:
@@ -178,6 +203,8 @@ def analyze_project(project_path, python_files, local_modules=None, target="all"
         environment_variables.extend(file_environment)
         platform_issues.extend(file_platform)
 
+    if cache and not errors:
+        cache.save(index)
     if dynamic is not None:
         # A wrapper that always reads a constant file was checked at its definition.
         definite = {(r["file"], r["line"], r["function"], r["resource"]) for r in resources}

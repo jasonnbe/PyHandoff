@@ -200,11 +200,49 @@ def print_value(label, value, style="number"):
 # Project overview
 # ============================================================
 
+def version_fields(report):
+    info = report.get("python_version")
+    if not info:
+        return
+    if info["declared"]:
+        yield "Python requirement", f'{info["declared"]} ({info["source"]})'
+    env = info["environment"]
+    effective = env or info
+    if effective["conflict"]:
+        yield "Python range", tr("No matching version")
+    else:
+        yield "Python minimum (est.)", effective["minimum"] or tr("Unknown version")
+        upper = effective["upper_bound"]
+        if not upper:
+            upper = tr("No upper bound" if info["declared"] and not info["invalid"] else "Upper bound unknown")
+        yield "Python upper bound", upper
+    if env:
+        yield "With local .venv", env["constraints"]
+        if env["missing"]:
+            yield "No version metadata", ", ".join(env["missing"])
+    if info["target"]:
+        yield "Pipfile target", info["target"]
+    if info["evidence"]:
+        item = info["evidence"]
+        yield "Syntax requires", f'>={info["syntax_minimum"]}  {item["feature"]}  {item["file"]}:L{item["line"]}'
+    if info["incomplete"]:
+        yield "Python analysis", tr("Incomplete version evidence") + " " + ", ".join(info["invalid"])
+
+
 def print_overview(report, verbose=False, tree=None):
 
     heading(tr("Project Overview"))
 
+    if report.get("project_root", ".") != ".":
+        print_value(tr("Detected project root"), report["project_root"])
     print_value(tr("Target OS"), report["target"])
+    if "project_type" in report:
+        print_value(tr("Project type"), tr(report["project_type"]))
+    for label, value in version_fields(report):
+        print_value(tr(label), value)
+    if verbose:
+        for entry in report.get("python_version", {}).get("installed", []):
+            print_value(entry["package"] + " " + entry["version"], "Python " + entry["requires"])
     file_count = len(report["python_files"])
 
     tree = tree or ProjectTree(report, verbose=verbose)
@@ -917,7 +955,7 @@ def print_summary(report, elapsed):
 def print_quiet(report):
 
     console.print(
-        f"PyHandoff: {safe_text(report['project_name'])} [{report['target']}]",
+        f"PyHandoff: {safe_text(report['project_root'] if report.get('project_root', '.') != '.' else report['project_name'])} [{report['target']}]",
         style="project"
     )
 
@@ -969,6 +1007,20 @@ def render_report(
 ):
 
 
+    if report.get("ignored_rules"):
+        print_value(tr("Ignored rules"), ", ".join(report["ignored_rules"]))
+    if "incremental" in report:
+        print_value(tr("Reused files"), report["incremental"]["reused"])
+    if report["git"].get("commit"):
+        print_value(tr("Git commit"), report["git"]["commit"])
+    if "impact" in report:
+        impact = report["impact"]
+        print_value(tr("Resource references"), impact["resource"])
+        for ref in impact["references"]:
+            mark = "? " if ref["possible"] else ""
+            console.print(Text(f"    {mark}{safe_text(ref['file'])}:L{ref['line']}  {safe_text(ref['function'])}"))
+        if not impact["references"]:
+            console.print(tr("No matches"))
     # Quiet mode
     if quiet:
         print_quiet(report)

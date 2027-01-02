@@ -11,6 +11,27 @@ from pyhandoff.theme import create_console
 
 
 class ConsoleTests(TestCase):
+    def test_pycharm_line_browser(self):
+        env = dict(os.environ, PYCHARM_HOSTED="1", PYHANDOFF_FORCE_COLOR="0", NO_COLOR="1")
+        with TemporaryDirectory() as folder:
+            package = Path(folder, "nested")
+            package.mkdir()
+            (package / "demo.py").write_text("import winreg", encoding="utf8")
+            command = [sys.executable, "-X", "utf8", "-m", "pyhandoff", "--lang", "zh"]
+            result = subprocess.check_output(
+                command, input=f"{folder}\n1\n..\ndemo.py\n1\nPH401\nchecks\nissues\ndata\nnotes\nq\n",
+                encoding="utf8", env=env, timeout=30,
+            )
+            browser = result.split("PyCharm 运行窗口 ·")[-1]
+            self.assertIn("输入序号打开", browser)
+            self.assertIn("nested/demo.py", browser)
+            self.assertIn("PH401  L1", browser)
+            self.assertIn("依赖详情", browser)
+            self.assertEqual(browser.count("PyHandoff >"), 10)
+            check = command + ["check", folder]
+            self.assertNotIn(b"PyHandoff >", subprocess.check_output(check, input=b"", env=env, timeout=30))
+            self.assertIn(b"PyHandoff >", subprocess.check_output(check + ["--browse"], input=b"", env=env, timeout=30))
+
     def test_force_truecolor(self):
         with patch.dict(os.environ, {"PYHANDOFF_FORCE_COLOR": "1", "NO_COLOR": "1"}):
             console = create_console()

@@ -1,3 +1,5 @@
+import sys
+from pathlib import Path
 from collections import Counter
 
 from .rules.platform import PLATFORM_RULES
@@ -8,6 +10,7 @@ from .rules.dependencies import (
     load_dependencies,
     compare_dependencies,
     dependency_usage,
+    dependency_scope,
 )
 
 
@@ -20,12 +23,18 @@ RULE_NAMES = {
     "PH001": "Absolute paths",
     "PH003": "Working directory",
     "PH004": "Missing resources",
+    "PH008": "Resources outside project",
+    "PH009": "Filename case mismatch",
     "PH101": "Undeclared dependencies",
     "PH103": "Missing dependency file",
+    "PH109": "Standard library name collision",
     "PH201": "Undocumented environment variables",
     "PH202": "Missing environment template",
+    "PH205": "Tracked environment files",
     "PH301": "Git untracked resources",
     "PH302": "Git ignored resources",
+    "PH311": "Source files missing from delivery",
+    "PH312": "Resources missing from commit",
     **PLATFORM_RULES,
     "PH501": "External programs",
     "PH507": "Absolute program paths",
@@ -120,6 +129,7 @@ def build_report(
     target="all",
     dynamic=(),
     metrics=None,
+    ignored=(),
 ):
 
     issues = []
@@ -134,9 +144,22 @@ def build_report(
         project_imports,
     )
 
-    issues.extend(
-        dependency_report["issues"]
-    )
+    issues.extend(dependency_report["issues"])
+    roles = {p.relative_to(project_path).as_posix(): dependency_scope(p.relative_to(project_path))
+             for p in python_files}
+    for name in roles:
+        path = Path(name)
+        if path.suffix.lower() not in {".py", ".pyw"}:
+            continue
+        parts = path.parts[1:] if path.parts[0] == "src" else path.parts
+        module = path.stem if len(parts) == 1 else parts[0] if len(parts) == 2 and path.stem == "__init__" else None
+        if module in sys.stdlib_module_names:
+            issues.append(create_issue("PH109", path, None, module))
+    for name in git_report.get("env_files", ()):
+        issues.append(create_issue("PH205", Path(name), None, name))
+    for source in git_report.get("sources", ()):
+        issues.append(create_issue("PH311", Path(source["file"]), None, source["file"]))
+
 
     # ========================================================
     # PH001 - Hardcoded absolute paths
@@ -169,7 +192,8 @@ def build_report(
                 rule=item["rule"],
                 file=item["file"],
                 line=item["line"],
-                detail=item["resource"],
+                detail=(item["resource"] + " → " + item["local_path"]
+                        if item["rule"] == "PH009" else item["resource"]),
                 origins=item.get("origins", ()),
                 cell=item.get("cell"), cell_line=item.get("cell_line"),
             )
@@ -252,12 +276,18 @@ def build_report(
     # Count issues
     # ========================================================
 
+    names = RULE_NAMES.copy()
+    if not git_report.get("commit"):
+        names.pop("PH312")
+    for code in ignored:
+        names.pop(code, None)
+    issues = [issue for issue in issues if issue["rule"] not in ignored]
     counts = Counter(
         issue["rule"]
         for issue in issues
     )
 
-    checks = check_results(RULE_NAMES, issues, len(project_imports), errors, dynamic,
+    checks = check_results(names, issues, len(project_imports), errors, dynamic,
                            resources, git_report, dependency_report, environment_report, metrics)
     severities = Counter(issue["severity"] for issue in issues)
     warnings, error_count = severities["warning"], severities["error"]
@@ -294,6 +324,9 @@ def build_report(
     return {
         "target": target,
         "project_path": project_path,
+        "file_roles": roles,
+        "ignored_rules": sorted(set(ignored)),
+        "project_type": project_type(roles, dependency_report["core"]),
         "project_name": project_path.name or str(project_path),
         "python_files": python_files,
         "project_imports": project_imports,
@@ -321,3 +354,16 @@ def build_report(
             "status": status,
         },
     }
+
+def project_type(roles, imports):
+    if imports & {"django", "fastapi", "flask", "starlette", "sanic"}:
+        return "web"
+    if imports & {"pygame", "arcade", "panda3d", "pyglet"}:
+        return "game"
+    if imports & {"torch", "tensorflow", "keras", "sklearn", "jax"}:
+        return "machine_learning"
+    if roles and all(name.endswith(".ipynb") for name in roles):
+        return "notebook"
+    if any(name.endswith("/__init__.py") and role == "core" for name, role in roles.items()):
+        return "library"
+    return "script"

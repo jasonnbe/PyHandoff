@@ -41,7 +41,12 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
     for item in resources:
         if item["status"] == "UNVERIFIED":
             gap(("PH003", "PH004", "PH301", "PH302"), item["reason"] or "UNVERIFIED")
-    for rule in ("PH003", "PH004"):
+    for rule in ("PH008", "PH009"):
+        gap((rule,), "DYNAMIC_PATH", runtime_paths)
+        for item in resources:
+            if item["status"] == "UNVERIFIED" and item["reason"] != "OUTSIDE_PROJECT":
+                gap((rule,), item["reason"] or "UNVERIFIED")
+    for rule in ("PH003", "PH004", "PH008", "PH009"):
         targets[rule] = ("resources", len(resources) + runtime_paths)
     for rule in ("PH301", "PH302"):
         targets[rule] = ("resources", len(git["resources"]))
@@ -49,6 +54,16 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
             skipped[rule] = git["error"]
         else:
             gap((rule,), "GIT_UNVERIFIED", sum(r["status"] == "UNVERIFIED" for r in git["resources"]))
+
+    targets["PH205"] = ("files", git["tracked_count"] if not git["error"] else 0)
+    targets["PH311"] = ("files", git.get("source_count", files) if not git["error"] else 0)
+    if git["error"] and git["error"] != "REPOSITORY_UNAVAILABLE":
+        skipped["PH205"] = skipped["PH311"] = git["error"]
+    if "PH312" in names:
+        targets["PH312"] = targets["PH301"]
+        gaps["PH312"].update(gaps["PH301"])
+        if git["error"]:
+            skipped["PH312"] = git["error"]
 
     core = deps["core"]
     targets["PH101"] = ("modules", len(core) if deps["files"] else 0)
@@ -74,7 +89,7 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
         count = sum(counts[rule].values())
         unit, inspected = targets.get(rule, ("files", files))
         reasons = gaps[rule]
-        if failed and rule not in skipped:
+        if failed and rule not in skipped and rule not in {"PH109", "PH205", "PH311"}:
             # A file that could not be read may contain relevant inputs for any source rule.
             reasons["SOURCE_ERROR"] = failed
         if rule in skipped:
@@ -86,7 +101,15 @@ def check_results(names, issues, files, errors, dynamic, resources, git, deps, e
             coverage = "N/A"
         else:
             coverage = "COMPLETE"
+        # Percentages only make sense when gaps and inspections use the same unit.
+        rate = None
+        if coverage == "COMPLETE":
+            rate = 100.0
+        elif (coverage == "PARTIAL" and inspected and not failed
+              and rule in {"PH001", "PH003", "PH004", "PH008", "PH009"}):
+            rate = round(100 * (inspected - sum(reasons.values())) / inspected, 2)
         checks.append({
+            "coverage_percent": rate,
             "rule": rule, "title": title, "count": count,
             "status": severity or ("PASS" if coverage == "COMPLETE" else coverage),
             "severity": severity, "coverage": coverage,

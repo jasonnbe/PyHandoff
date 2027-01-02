@@ -2,6 +2,7 @@
 
 import ast
 from dataclasses import dataclass
+from .python_versions import FEATURES
 
 
 SYSTEMS = {
@@ -90,9 +91,25 @@ class Reachability(ast.NodeVisitor):
         self.root = Context(ALL if target == "all" else frozenset([target]))
         self.context = self.root
         self.nodes = {}
+        self.syntax = (0, "", None)
         self.visit(tree)
 
     def visit(self, node):
+        if isinstance(node, (ast.Name, ast.Constant, ast.expr_context, ast.operator, ast.cmpop)):
+            return
+        feature = FEATURES.get(type(node))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if getattr(node, "type_params", None):
+                feature = (12, "type parameters")
+            elif not isinstance(node, ast.ClassDef) and node.args.posonlyargs:
+                feature = (8, "positional-only parameters")
+        elif isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            if any(alias.name == "annotations" for alias in node.names):
+                feature = (7, "future annotations")
+        elif isinstance(node, (ast.BinOp, ast.AugAssign)) and isinstance(node.op, ast.MatMult):
+            feature = (5, "@")
+        if feature and feature[0] > self.syntax[0]:
+            self.syntax = (*feature, node.lineno)
         if isinstance(node, (ast.Call, ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign,
                              ast.Subscript, ast.If)):
             self.nodes[node] = self.context

@@ -228,6 +228,8 @@ def check_value(value, argument, function_name, reading, project_path, file_path
         )
 
     rule = {"MISSING": RULE_ID, "CWD_RISK": "PH003"}.get(status)
+    if reason == "OUTSIDE_PROJECT":
+        rule = "PH008"
     return {
         "rule": rule,
         "file": file_path,
@@ -374,5 +376,70 @@ class ResourceVisitor(ast.NodeVisitor):
 def inspect_resources(tree, project_path, file_path, resolver=None, reach=None, dynamic=None):
     resolver = resolver or Resolver(tree, file_path)
     visitor = ResourceVisitor(project_path, file_path, resolver, reach, dynamic)
-    visitor.visit(tree)
+    if reach and not any(resolver.function_name(n) == "os.chdir" for n in reach.nodes):
+        # Without cwd transitions, each call can be checked directly in the shared index.
+        for node, context in reach.nodes.items():
+            if not isinstance(node, ast.Call) or not context.systems:
+                continue
+            if dynamic is not None and node in resolver.invocations:
+                visitor.inspect_wrapper(node)
+            result = inspect_resource_call(node, project_path, file_path, resolver, visitor.cwd, dynamic)
+            if result:
+                visitor.resources.append(result)
+    else:
+        visitor.visit(tree)
     return sorted(visitor.resources, key=lambda item: item["line"])
+
+def check_spelling(root, resources):
+    """Compare the spelling of each path component even on case-insensitive hosts."""
+    directories = {}
+    for item in resources:
+        if item["status"] not in {"FOUND", "MISSING", "CWD_RISK"}:
+            continue
+        base = item["file"].parent if item["status"] == "CWD_RISK" else Path(".")
+        requested = Path(os.path.normpath(base / item["resource"]))
+        item["local_path"] = requested.as_posix()
+        if requested.anchor or ".." in requested.parts:
+            continue
+        current = root
+        try:
+            for part in requested.parts:
+                if current not in directories:
+                    names = {}
+                    for name in os.listdir(current):
+                        names.setdefault(name.casefold(), []).append(name)
+                    directories[current] = names
+                matches = directories[current].get(part.casefold(), ())
+                if part not in matches and len(matches) != 1:
+                    break
+                current /= part if part in matches else matches[0]
+                if not current.resolve().is_relative_to(root):
+                    break
+            else:
+                actual = current.relative_to(root).as_posix()
+                if actual != requested.as_posix() and current.is_file():
+                    item.update(rule="PH009", local_path=actual, severity="warning")
+                    if item["status"] == "MISSING":
+                        item["status"] = "CASE_MISMATCH"
+        except (OSError, RuntimeError, ValueError):
+            continue
+
+
+def impact_references(root, query, resources, dynamic):
+    def key(name):
+        return os.path.normcase(os.path.normpath(root / name))
+
+    wanted = key(query)
+    hits = []
+    for record in [*resources, *dynamic]:
+        options = record.get("candidates", [record])
+        for option in options:
+            if "resource" not in option:
+                continue
+            if wanted not in {key(option["resource"]), key(option.get("local_path", option["resource"]))}:
+                continue
+            hits.append(dict(file=record["file"], line=record["line"], function=record["function"],
+                             possible="candidates" in record or option["status"] == "UNVERIFIED",
+                             origins=option.get("origins", ())))
+            break
+    return dict(resource=query, references=hits)

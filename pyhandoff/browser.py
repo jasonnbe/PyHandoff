@@ -14,7 +14,7 @@ from textual.widgets import Footer, Input, Static, TabbedContent, TabPane, Tree
 
 from .display import safe_text
 from .i18n import tr
-from .output import auxiliary_note, coverage_detail, diagnostic_messages, issue_detail
+from .output import auxiliary_note, coverage_detail, diagnostic_messages, issue_detail, version_fields
 from .theme import BLUE, GREEN, ORANGE, PURPLE, RED, YELLOW
 
 
@@ -46,6 +46,20 @@ def report_pages(report, elapsed):
         git = report["git"]
         deps = report["dependencies"]
         checks.append(tr(summary["status"]) + "\n", style=f"bold {PURPLE}")
+        if report.get("project_root", ".") != ".":
+            field(checks, "Detected project root", report["project_root"])
+        if report.get("project_type"):
+            field(checks, "Project type", tr(report["project_type"]))
+        for label, value in version_fields(report):
+            field(checks, label, value)
+        if git.get("commit"):
+            field(checks, "Git commit", git["commit"])
+        if report.get("ignored_rules"):
+            listing(checks, "Ignored rules", report["ignored_rules"])
+        if "impact" in report:
+            field(data, "Resource references", report["impact"]["resource"])
+            for ref in report["impact"]["references"]:
+                field(data, "? " if ref["possible"] else "↳", location(ref))
         field(checks, "Target OS", report["target"])
         field(checks, "Duration", f"{elapsed:.3f}s")
         field(checks, "Python files", len(report["python_files"]))
@@ -155,6 +169,73 @@ class SearchIndex:
         matches = [p for p, name in self.files.items() if term in name]
         matches.sort(key=lambda p: (self.files[p] != term, p.name.casefold() != term, self.files[p]))
         return [(p, safe_text(p.as_posix())) for p in matches]
+
+
+def browse_lines(tree, console, elapsed, reference=None):
+    """Use ordinary input lines in IDE panes without cursor or mouse control."""
+    index = SearchIndex(tree.report)
+    path, directory = Path("."), tree.tree
+    history = []
+    query = ""
+    offset = 0
+    size = 15
+    console.print(tr("PyCharm Run · Enter a command and press Enter. For mouse control use Terminal with --browse."))
+    console.print(tr("ls: files · number: open · ..: back · n/p: next/previous · q: quit"))
+    console.print(tr("checks / issues / data / notes · Search by filename or PH code"))
+    if reference is not None:
+        console.print(tr("ref: reference report"))
+    while True:
+        if query:
+            rows = [(p, None, Text(label)) for p, label in index.find(query)]
+        else:
+            folders, issues, other = tree.entries(path, directory)
+            rows = [(p, d, tree.label(p)) for p, d in folders]
+            rows.extend((p, None, tree.file_label(p)) for p in issues + other)
+        console.print(Text(f"{tree.name}/{'' if path == Path('.') else safe_text(path.as_posix())}  "
+                           f"({offset + 1 if rows else 0}–{min(offset + size, len(rows))}/{len(rows)})",
+                           style="project"))
+        if not rows:
+            console.print(tr("No matches"))
+        for i, (_, _, label) in enumerate(rows[offset:offset + size], offset + 1):
+            console.print(Text(f"{i:>4}  ", style="number") + label)
+        while True:
+            try:
+                value = console.input(Text("PyHandoff > ", style="input")).strip()
+            except (EOFError, KeyboardInterrupt):
+                return
+            cmd = value.casefold()
+            pages = ("checks", "issues", "data", "notes")
+            if cmd in ("q", "quit", "exit"):
+                return
+            if cmd in pages:
+                console.print(report_pages(tree.report, elapsed)[pages.index(cmd)])
+            elif cmd == "ref" and reference is not None:
+                console.print(Text("\n".join(map(safe_text, reference.splitlines()))))
+            elif cmd in ("ls", "..", ""):
+                if query or cmd == "ls":
+                    query, offset = "", 0
+                elif history:
+                    path, directory, offset = history.pop()
+                break
+            elif cmd in ("n", "p"):
+                step = size if cmd == "n" else -size
+                if 0 <= offset + step < len(rows):
+                    offset += step
+                    break
+            elif cmd.isdecimal() and len(cmd) <= 9 and offset < int(cmd) <= offset + len(rows[offset:offset + size]):
+                selected, children, _ = rows[int(cmd) - 1]
+                if children is not None:
+                    history.append((path, directory, offset))
+                    path, directory, offset = selected, children, 0
+                    break
+                console.print(Text(safe_text(selected.as_posix()), style="project"))
+                for line, rule, detail in tree.details.get(selected, ()):
+                    console.print(Text(f"{rule}  L{line or '-'}  {detail}"))
+                if selected != Path(".") and not tree.details.get(selected):
+                    console.print(tr("No issues"))
+            else:
+                query, offset = value, 0
+                break
 
 
 class ReportScreen(ModalScreen):
@@ -273,7 +354,7 @@ class TreeBrowser(App):
                 stats.append(f"{tr(title)} {report['summary'][key]}   ", style=f"bold {color}")
             yield Static(stats, id="stats")
         with Horizontal(id="searchbar"):
-            yield Input(placeholder="/  " + tr("File or PH code") + "  ↵", compact=True, id="query")
+            yield Input(placeholder="/  " + tr("File or PH code") + "  ↵", compact=True, select_on_focus=False, id="query")
             yield Static("F3 / Shift+F3", id="counter", markup=False)
         with Horizontal(id="workspace"):
             with Vertical(id="sidebar"):
@@ -359,7 +440,10 @@ class TreeBrowser(App):
             self.action_search()
 
     def action_search(self):
-        self.query_one("#query", Input).focus()
+        query = self.query_one("#query", Input)
+        # Widget.focus() schedules a later callback and may drop the first keystroke.
+        query.value = ""
+        self.screen.set_focus(query)
 
     def action_cancel_search(self):
         self.query_one("#query", Input).value = ""
@@ -391,7 +475,7 @@ class TreeBrowser(App):
         path, _ = self.matches[self.position]
         target = self.nodes[path]
         self.query_one("#sidebar").display = True
-        self.directory.focus()
+        self.screen.set_focus(self.directory)
         parent = target.parent
         while parent is not None:
             parent.expand()

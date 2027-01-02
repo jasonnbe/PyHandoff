@@ -31,7 +31,8 @@ def imported_module(node, source):
 class ProjectIndex:
     """Cache immutable exports. Ambiguous names and import cycles stay unknown."""
 
-    def __init__(self, trees, target):
+    def __init__(self, trees, target, loader=None):
+        self.loader = loader
         self.target = target
         self.modules = {}
         self.exports = {}
@@ -50,6 +51,8 @@ class ProjectIndex:
             return None
         if module not in self.exports:
             path, tree = self.modules[module]
+            if tree is None:
+                tree = self.loader(path)
             self.active.add(module)
             try:
                 # Index helper signatures and bodies without traversing uncalled functions.

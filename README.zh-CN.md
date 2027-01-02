@@ -2,7 +2,7 @@
 
 **交付 Python 项目前，先查出换台电脑后可能出错的地方。**
 
-[English](README.md) · Python 3.10 及以上 · [下载 v0.3.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.1)
+[English](README.md) · Python 3.10 及以上 · [下载 v0.4.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.4.0)
 
 项目在 Windows 上运行正常，部署到 Linux 服务器还缺什么？在项目目录里运行下面的命令，无需执行项目代码。
 
@@ -26,13 +26,15 @@ app.py
 在虚拟环境中安装发行版，然后检查当前项目。
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.3.1/pyhandoff-0.3.1-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.4.0/pyhandoff-0.4.0-py3-none-any.whl
 pyhandoff check . -v --lang zh
 ```
 
 从本地源码安装时，在 PyHandoff 源码目录运行 `python -m pip install .`。直接运行 `pyhandoff` 可交互输入路径。Git 检查会调用本机的 Git。
 
-## DeepScan · 0.3.1
+## Global · 0.4.0
+
+自动识别嵌套工程，估计 Python 版本范围，检查指定 Git 提交中遗漏的源码和资源。
 
 现在可以单独检查脚本、笔记本，也可以扫描整个项目。在终端使用 `--browse`，按文件名或规则编号定位问题。
 
@@ -93,7 +95,48 @@ JSON 格式第 1 版包含工具版本、项目名、文件、依赖、资源、
 
 个别源码解析失败时仍会输出其他文件的结果。输入或输出失败时可能只向标准错误流写入诊断信息。
 
-### 0.3.1 的检查状态
+### 0.4.0 · 自动识别工程根目录
+
+扫描存放多个版本的目录时，PyHandoff 会在所选范围内寻找 `pyproject.toml`、`requirements.txt`、`Pipfile`、`setup.cfg`、`setup.py` 等依赖声明。所选目录已有声明时，优先保留该目录。没有声明时，扫描器还会识别 `src/包名/__init__.py`、脚本与包并列等常见布局。无明确证据时保留原目录，单文件扫描不变。
+
+例如扫描 `workspace` 时，若工程位于 `workspace/1/sol`，本地导入、资源和依赖检查均以 `1/sol` 为基准。不同版本分开检查，外层散落的源码单独保留。容器和子工程的忽略规则都生效。用 `--no-auto-root` 固定原目录。
+
+单工程 JSON 增加 `project_root`（相对扫描入口）和 `root_marker`（识别依据）。多工程返回 `workspace`、`projects` 和汇总 `summary`，每个项目的文件名相对自身根目录。脚本若依赖原有单工程结构，可使用 `--no-auto-root`。
+
+### Python 版本范围
+
+普通扫描和交互视图会显示 Python 最低版本估计、上限及语法依据。用 `python -m pyhandoff check . -v --lang zh` 查看本地依赖的版本要求。例如 `>=3.9,!=3.11.*,<3.13` 排除 3.11 系列及 3.13 以上版本。未设上限不能证明未来版本兼容。
+
+按优先顺序读取 pyproject.toml（含常见 Poetry 写法）、setup.cfg、setup.py 字面量。Pipfile 目标单独显示。扫描器结合所选源码（包括测试和示例）里的已识别语法，例如 f-string、海象运算符、match 和 except*。若工程 .venv 中有直接核心依赖的发行包元数据，概览还会合并这些已安装版本的 Requires-Python。不会激活环境或导入依赖。
+
+JSON 的 `python_version.minimum` 和 `upper_bound` 表示声明与源码合并后的边界，`environment` 进一步计入已识别的本地依赖。版本要求冲突时请查看 `conflict`。扫描器只估计常规正式版范围，不验证每个标准库 API、间接依赖、动态代码或各 Python 版本上的实际运行效果。
+
+### 0.4.0 · 离线交付模拟与增量扫描
+
+```shell
+python -m pyhandoff check . --virtual-clone HEAD --lang zh
+python -m pyhandoff check . --impact Assets/player.png --lang zh
+python -m pyhandoff check . --incremental --json
+python -m pyhandoff --explain PH311 --lang zh
+python -m pyhandoff check . --ignore-rule PH404
+```
+
+默认检查 Git 索引。用 `--virtual-clone HEAD` 或本地提交号，对照该提交的文件清单检查**当前工作区**所选源码及其本地引用资源。已暂存但尚未提交的文件仍可能遗漏。此模式不联网、不切换分支，不比较文件内容，也不模拟 LFS、子模块、归档过滤或安装过程。找不到提交会返回 2。
+
+| 规则 | 检查对象 |
+| --- | --- |
+| PH008 | 相对路径或符号链接指向工程外的资源。绝对路径由 PH001 提示 |
+| PH009 | 引用和实际磁盘文件的大小写不一致，包括目录名 |
+| PH109 | 顶层模块或包与扫描器所用 Python 版本的标准库重名 |
+| PH205 | 索引或指定提交中的 .env 及其变体，排除常见模板。只检查文件名 |
+| PH311 | 缺少扫描到的源码，包括被 Git 忽略的文件 |
+| PH312 | 指定提交中缺少本地引用资源。同一资源合并引用位置 |
+
+`--impact` 接受相对识别到的工程根目录的路径；问号标出不确定引用。任意运行时路径可能无法定位。用 `--ignore-rule` 可重复排除规则，PARSE 错误始终保留。`project_type` 根据核心导入和布局推测项目类型，`file_roles` 区分源码与辅助文件。JSON 第 1 版增加 `delivery`、可选的 `impact` 和 `incremental`，规则的 `coverage_percent` 在无法可靠计算时为 null。参见 [报告结构](report.schema.json)。
+
+`--incremental` 是可选原型。每次计算源码内容摘要，复用未变文件的静态结果，重新检查资源读取、依赖声明和 Git 状态。变更已索引的跨模块定义、文件集合或目标平台可能导致全部重算。JSON 缓存可能含路径及诊断信息，位于用户缓存目录的 PyHandoff 子目录（Windows 为 %LOCALAPPDATA%），关闭选项即可跳过缓存。
+
+### 0.4.0 的检查状态
 
 每条规则单独报告。原先的 PH101/103 和 PH201/202 各自拆开，PARSE 显示源码解析结果。JSON 中 `severity` 表示 WARN、ERROR 或空值，`coverage` 表示 COMPLETE、PARTIAL、SKIP 或 N/A。发现问题时 `status` 优先显示严重程度。一条规则可同时有警告且仅部分完成，因此摘要中的警告条数与部分完成的规则数不能直接相加。
 
@@ -105,7 +148,9 @@ JSON 格式第 1 版包含工具版本、项目名、文件、依赖、资源、
 
 终端原地显示解析和分析两个阶段的进度。PyCharm Run 用回车符更新同一行，并保留完成进度。`--json` 和 `-q` 不显示进度。
 
-在 Windows Terminal 或 PyCharm 的 **Terminal** 中运行 `python -m pyhandoff check . --browse --lang zh`。超过 30 个文件时，默认展开有警告或错误的分支。启动后手动输入项目路径时，大项目会自动进入交互视图。普通 `check` 不等待输入。
+在 Windows Terminal 或 PyCharm 的 **Terminal** 中运行 `python -m pyhandoff check . --browse --lang zh` 使用鼠标和方向键。启动后手动输入项目路径时，任意规模的项目都会进入交互视图。普通 `check` 不等待输入。
+
+PyCharm 的普通 **Run** 窗口不支持鼠标控制时，直接运行 `main.py`，输入路径，看到 `PyHandoff >` 后输入命令并回车。输入文件名或 `PH404` 搜索，输入列表序号打开目录或查看文件问题。`..` 返回，`ls` 显示当前目录，`n` 和 `p` 翻页，`checks`、`issues`、`data`、`notes` 分别显示检查、问题、依赖与资源、诊断，`q` 退出当前工程。
 
 Smart Tree 为每个目录汇总子目录中的错误和警告。同一条问题有多个引用时，每个相关目录只计一次。项目级问题计入根目录。目录和文件分组排列，各组按错误数、警告数降序排列。进入交互视图时，默认展开有问题的分支，定位到问题总数最多的目录。左右键收起或展开，再按一次可前往父目录或第一个子项。上下键移动选中项。
 

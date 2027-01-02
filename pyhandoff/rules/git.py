@@ -26,7 +26,7 @@ def is_git_installed():
 # Execute read-only Git commands
 # ============================================================
 
-def run_git(project_path, arguments):
+def run_git(project_path, arguments, *, data=None):
 
     git_executable = shutil.which("git")
 
@@ -47,7 +47,8 @@ def run_git(project_path, arguments):
                 str(project_path),
                 *arguments,
             ],
-            capture_output=True,
+            capture_output=True, input=data,
+            env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0"),
             timeout=GIT_TIMEOUT,
             check=False,
             shell=False,
@@ -128,31 +129,33 @@ def get_tracked_files(project_path):
 # Check whether a resource is ignored
 # ============================================================
 
-def is_git_ignored(project_path, relative_path):
-
-    result = run_git(
-        project_path,
-        [
-            "check-ignore",
-            "--quiet",
-            "--",
-            relative_path,
-        ]
-    )
-
-    if result is None:
+def ignored_paths(project_path, paths):
+    if not paths:
+        return set()
+    data = b"".join(("./" + path).encode("utf8", "surrogateescape") + b"\0" for path in sorted(paths))
+    result = run_git(project_path, ["check-ignore", "-z", "--stdin"], data=data)
+    if result is None or result.returncode not in (0, 1):
         return None
-
-    if result.returncode == 0:
-        return True
-
-    if result.returncode == 1:
-        return False
-
-    return None
+    return {name.removeprefix("./") for name in parse_git_files(result.stdout)}
 
 
-# ============================================================
+def commit_files(root, revision):
+    result = run_git(root, ["rev-parse", "--verify", "--end-of-options", revision + "^{commit}"])
+    if not result or result.returncode:
+        raise ValueError("Cannot resolve local Git commit")
+    commit = result.stdout.strip().decode("ascii")
+    result = run_git(root, ["ls-tree", "-rz", "--name-only", commit, "--", "."])
+    if not result or result.returncode:
+        raise ValueError("Cannot read local Git tree")
+    return commit, parse_git_files(result.stdout)
+
+
+def private_env(name):
+    base = Path(name).name.casefold()
+    return base == ".env" or (base.startswith(".env.") and not
+        set(base.split(".")[2:]) & {"example", "sample", "template", "dist", "defaults", "exampleenv"})
+
+
 # Normalize project resource paths
 # ============================================================
 
@@ -208,13 +211,13 @@ def collect_git_resources(project_path, resources):
         status = resource["status"]
 
         # Missing and unverified files are not checked here
-        if status not in {"FOUND", "CWD_RISK"}:
+        if status not in {"FOUND", "CWD_RISK", "CASE_MISMATCH"}:
             continue
 
-        resource_path = resource["resource"]
+        resource_path = resource.get("local_path", resource["resource"])
 
         # Resource only found relative to the source directory
-        if status == "CWD_RISK":
+        if status == "CWD_RISK" and "local_path" not in resource:
 
             resource_path = (
                 resource["file"].parent / resource_path
@@ -243,124 +246,45 @@ def collect_git_resources(project_path, resources):
 
 
 # ============================================================
-# Inspect individual resource Git status
-# ============================================================
-
-def inspect_git_resource(
-    project_path,
-    resource_path,
-    tracked_files
-):
-
-    # Git tracked resource
-    if resource_path in tracked_files:
-
-        return {
-            "rule": None,
-            "status": "TRACKED",
-            "severity": "info",
-        }
-
-    ignored = is_git_ignored(
-        project_path,
-        resource_path
-    )
-
-    # PH302 - Ignored resource
-    if ignored is True:
-
-        return {
-            "rule": "PH302",
-            "status": "IGNORED",
-            "severity": "warning",
-        }
-
-    # PH301 - Untracked resource
-    if ignored is False:
-
-        return {
-            "rule": "PH301",
-            "status": "UNTRACKED",
-            "severity": "warning",
-        }
-
-    # Git status could not be verified
-    return {
-        "rule": None,
-        "status": "UNVERIFIED",
-        "severity": "info",
-    }
-
-
-# ============================================================
-# Main Git inspection
-# ============================================================
-
-def inspect_git(project_path, resources):
-
-    report = {
-        "git_installed": False,
-        "is_repository": False,
-        "tracked_count": 0,
-        "resources": [],
-        "error": None,
-    }
-
-    # Check Git availability
-    if not is_git_installed():
-
+def inspect_git(project_path, resources, python_files=(), revision=None):
+    report = dict(git_installed=is_git_installed(), is_repository=False, tracked_count=0,
+                  resources=[], error=None, sources=[], env_files=[], commit=None,
+                  missing_resources=[], source_count=len(python_files))
+    if revision is not None:
+        report["commit"], delivered = commit_files(project_path, revision)
+    if not report["git_installed"]:
         report["error"] = "GIT_NOT_INSTALLED"
-
         return report
-
-    report["git_installed"] = True
-
-    # Check Git repository
     if not is_git_repository(project_path):
-
         report["error"] = "REPOSITORY_UNAVAILABLE"
-
         return report
-
     report["is_repository"] = True
-
-    # Get tracked files
-    tracked_files = get_tracked_files(
-        project_path
-    )
-
-    if tracked_files is None:
-
+    tracked = get_tracked_files(project_path)
+    if tracked is None:
         report["error"] = "GIT_COMMAND_FAILED"
-
         return report
+    if revision is None:
+        delivered = tracked
+    report["tracked_count"] = len(tracked)
+    report["env_files"] = sorted(path for path in delivered if private_env(path))
+    sources = {p.relative_to(project_path).as_posix() for p in python_files}
+    grouped = collect_git_resources(project_path, resources)
+    ignored = ignored_paths(project_path, (sources | grouped.keys()) - tracked)
 
-    report["tracked_count"] = len(tracked_files)
+    def status(name):
+        if name in tracked:
+            return "TRACKED"
+        if ignored is None:
+            return "UNVERIFIED"
+        return "IGNORED" if name in ignored else "UNTRACKED"
 
-    # Collect local resources
-    grouped_resources = collect_git_resources(
-        project_path,
-        resources
-    )
-
-    # Inspect individual resources
-    for resource_path in sorted(
-        grouped_resources,
-        key=str.lower
-    ):
-
-        result = inspect_git_resource(
-            project_path,
-            resource_path,
-            tracked_files
-        )
-
-        result["resource"] = resource_path
-
-        result["references"] = grouped_resources[
-            resource_path
-        ]
-
-        report["resources"].append(result)
-
+    report["sources"] = [dict(file=name, status=status(name)) for name in sorted(sources - delivered)]
+    for name, refs in sorted(grouped.items()):
+        state = status(name)
+        rule = {"UNTRACKED": "PH301", "IGNORED": "PH302"}.get(state)
+        if revision is not None and name not in delivered:
+            report["missing_resources"].append(name)
+            rule = "PH312"
+        report["resources"].append(dict(resource=name, references=refs, status=state,
+                                        severity="warning" if rule else "info", rule=rule))
     return report

@@ -2,7 +2,7 @@
 
 **Find out what could break on someone else’s machine before you share your Python project.**
 
-[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.3.1](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.3.1)
+[简体中文](README.zh-CN.md) · Python 3.10+ · [Download v0.4.0](https://github.com/jasonnbe/PyHandoff/releases/tag/v0.4.0)
 
 Your app runs on Windows. Will it run on a Linux server? From your project directory, check the target system without running your code.
 
@@ -26,13 +26,15 @@ This app imports a Windows-only module on line 1, references a missing image on 
 Install the release in a virtual environment, then scan your project.
 
 ```shell
-python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.3.1/pyhandoff-0.3.1-py3-none-any.whl
+python -m pip install https://github.com/jasonnbe/PyHandoff/releases/download/v0.4.0/pyhandoff-0.4.0-py3-none-any.whl
 pyhandoff check . --verbose
 ```
 
 For a local checkout, run `python -m pip install .` from the PyHandoff source directory. Run `pyhandoff` without arguments for an interactive path prompt. Git checks use the local Git executable when available.
 
-## DeepScan · 0.3.1
+## Global · 0.4.0
+
+Scan versioned folders as separate projects, estimate Python compatibility and check which source files and resources are missing from a local Git commit.
 
 Check one script, a notebook or an entire project. Use `--browse` to explore findings by file or rule ID in a terminal.
 
@@ -93,7 +95,48 @@ JSON schema 1 includes the version, project name, files, dependencies, resources
 
 A source analysis error still produces a report for the other files. Input and output failures may produce only a diagnostic on stderr.
 
-### Check status in 0.3.1
+### 0.4.0 · Project root detection
+
+When scanning a container of projects, PyHandoff looks for dependency declarations such as `pyproject.toml`, `requirements.txt`, `Pipfile`, `setup.cfg` and `setup.py`. A declaration at the selected root takes precedence. The scanner also recognizes common layouts such as `src/package/__init__.py` and packages beside entry scripts. Ambiguous directories retain the original base. Single-file scans are unchanged.
+
+For a project under `workspace/1/sol`, scanning `workspace` checks imports, resources and declarations relative to `1/sol`. Sibling versions are inspected separately. Loose sources at the top level are retained. Both container and project exclusions apply. Use `--no-auto-root` to pin the selected directory.
+
+Single-project JSON adds `project_root` relative to the selection and `root_marker` describing the evidence. Multi-project output has `workspace`, a `projects` array of individual reports and an aggregate `summary`. File paths are relative to each project. Use `--no-auto-root` if a script requires a single report.
+
+### Python compatibility range
+
+The overview and browser show estimated Python bounds and syntax evidence. Run `python -m pyhandoff check . -v` to see individual local requirements. The declaration retains exclusions such as `!=3.11.*`. An open upper bound does not guarantee compatibility with future releases.
+
+PyHandoff checks pyproject.toml (including common Poetry forms), setup.cfg and literal setup.py declarations in that order. A Pipfile target is shown separately. Syntax evidence includes selected tests and examples. Where available, the overview also accounts for Requires-Python metadata of installed direct core imports under the project’s .venv without activating it.
+
+JSON `python_version.minimum` and `upper_bound` combine source syntax and declared constraints. The optional `environment` object also accounts for local distributions. Check `conflict` for incompatible requirements. Estimates concern ordinary stable releases and do not verify every API, transitive dependency or runtime behavior.
+
+### 0.4.0 · Check a delivery offline
+
+```shell
+python -m pyhandoff check . --virtual-clone HEAD
+python -m pyhandoff check . --impact Assets/player.png
+python -m pyhandoff check . --incremental --json
+python -m pyhandoff --explain PH311
+python -m pyhandoff check . --ignore-rule PH404
+```
+
+By default Git checks use the index. Supply a local revision to compare the selected working-tree sources and referenced local resources against committed filenames. A staged file may still be absent. No network access or checkout is needed. This does not compare contents or simulate archive exclusions, LFS, submodules or installation. An invalid revision returns 2.
+
+| Rule | Scope |
+| --- | --- |
+| PH008 | Relative reads escaping the project, including symlinks. PH001 handles absolute paths |
+| PH009 | File or directory case differs from disk |
+| PH109 | Top-level module or package shares a name with the scanner's standard library |
+| PH205 | Tracked .env files excluding common templates, by filename only |
+| PH311 | Scanned sources absent from the index or selected commit |
+| PH312 | Referenced local resources absent from the selected commit, grouped by file |
+
+Impact paths are relative to each detected root. A question mark indicates a candidate. Arbitrary runtime references may be missed. Repeat `--ignore-rule` to omit findings except parse errors. [JSON v1](report.schema.json) adds inferred `project_type`, `file_roles`, `delivery` and optional `impact` and `incremental` fields. Rule coverage percentages are null where a reliable denominator is unavailable.
+
+The opt-in incremental prototype hashes sources, reuses eligible static results and refreshes resource reads, dependency declarations and Git state. Changes to indexed exports, file sets or targets may invalidate the entire cache. JSON cache entries may contain paths and diagnostics under the user's PyHandoff cache directory (%LOCALAPPDATA% on Windows). Omit the flag to bypass the cache.
+
+### Check status in 0.4.0
 
 PH101/103 and PH201/202 now have separate entries. PARSE reports source errors. JSON separates `severity` (WARN, ERROR or null) from `coverage` (COMPLETE, PARTIAL, SKIP or N/A). The display `status` prioritizes severity. Warning counts and partial rule counts can overlap.
 
@@ -105,7 +148,9 @@ Undeclared imports found only in examples, tools, tests, docs or benchmarks appe
 
 Parsing and analysis update a single progress line. PyCharm Run uses carriage returns. Quiet mode and JSON output omit progress.
 
-Run `python -m pyhandoff check . --browse` in a mouse-capable terminal such as Windows Terminal or PyCharm **Terminal**. Above 30 files the tree opens branches with warnings or errors. Large projects enter the browser automatically after an interactive path prompt. Ordinary `check` never waits for input.
+Run `python -m pyhandoff check . --browse` in a mouse-capable terminal such as Windows Terminal or PyCharm **Terminal**. Projects of any size enter the browser after an interactive path prompt. Ordinary `check` never waits for input.
+
+In PyCharm **Run** without terminal emulation, run `main.py` and enter a path. At `PyHandoff >`, type a filename or rule ID like `PH404` and press Enter to search. Enter a row number to open a directory or inspect a file. Use `..` to return, `ls` to list files, `n` and `p` to page, `checks`, `issues`, `data` or `notes` to inspect the report, and `q` to leave the current project.
 
 Smart Tree counts each finding once per affected folder, including its ancestors. Project-level issues count at the root. Folders and files are grouped separately, then sorted by error count followed by warning count, highest first. The interactive view expands affected branches and selects the folder with the most findings. Use Up and Down to navigate. Left collapses or moves to the parent. Right expands or moves to the first child.
 

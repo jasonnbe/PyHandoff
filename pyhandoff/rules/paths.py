@@ -370,7 +370,7 @@ def inspect_paths(tree, file_path, resolver=None, reach=None, metrics=None):
 
     issues = []
 
-    for node in ast.walk(tree):
+    for node in reach.nodes if reach else ast.walk(tree):
         if reach and not reach.reachable(node):
             continue
 

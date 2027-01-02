@@ -1,4 +1,4 @@
 include README.zh-CN.md
 include requirements.txt
 recursive-include tests *.py
-include CHANGELOG.md ROADMAP.md
+include CHANGELOG.md ROADMAP.md report.schema.json

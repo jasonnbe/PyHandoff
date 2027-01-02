@@ -108,7 +108,7 @@ env["OUTPUT"] = "value"
             self.write(name, "")
         for command in [["init", "-q"], ["add", "tracked.dat"]]:
             subprocess.run(["git", *command], cwd=self.root, check=True)
-        self.assertEqual(self.report()["counts"], {"PH301": 1, "PH302": 1})
+        self.assertEqual(self.report()["counts"], {"PH301": 1, "PH302": 1, "PH311": 1})
 
     def test_pathtest_strict_and_grouping(self):
         self.write("app.py", """import os
